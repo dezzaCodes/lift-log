@@ -429,11 +429,11 @@
 
   // ---------------------------------------------------------------- voice
   //
-  // iOS Safari is fragile between recognition sessions. What we do:
-  //  * Keep ONE recognizer and reuse it. Creating a new one and aborting the old
-  //    one can leave iOS's microphone held by the dying instance, so the next
-  //    session "listens" but never gets audio.
-  //  * Never abort a session that ended normally.
+  // iOS Safari is fragile between recognition sessions. Measured on an iPhone
+  // (iOS 18.7, voice log): calling start() again on a recognizer that already
+  // finished gives a live mic but never any speech. So:
+  //  * Use a NEW recognizer for every recording.
+  //  * Never abort() a recognizer that ended normally; just drop it.
   //  * Watchdogs for missing start/end events; a session that had to be forced,
   //    or heard nothing at all, gets a brand-new recognizer next time.
   //  * Every event goes into a small log (History › Voice log) for debugging.
@@ -633,8 +633,8 @@
     finalText = ''; interimText = ''; lastError = ''; heardAudio = false;
     session++;
     try {
-      if (!recognizer) recognizer = makeRecognizer();
-      else if (freshNext || engineActive) replaceRecognizer(freshNext ? 'last session failed' : 'previous session never ended');
+      if (recognizer && engineActive) replaceRecognizer('previous session never ended'); // aborts the stuck one
+      else { recognizer = null; recognizer = makeRecognizer(); } // fresh, and the old one is left alone
     } catch (e) {
       log('constructor threw ' + (e && e.name));
       voiceStatus('Voice isn’t available here. Use the box below.', 'error'); showFallback(); session = 0; return;
