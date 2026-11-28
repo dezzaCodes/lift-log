@@ -463,8 +463,84 @@
   var appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   var refreshPending = false;
   var needsFreshPage = false;  // a recognizer was used on this page
+
+  // ---- audio-session reset experiment (iOS) ---------------------------------
+  // Reports from other developers suggest Safari's recognizer goes deaf because
+  // iOS leaves its audio session out of record mode after the first dictation,
+  // and that playing audio / opening the mic first wakes it. Before each 2nd+
+  // recording on a page we try one trick; a trick that works is kept (no more
+  // page refreshes), a trick that leaves the recording deaf is marked failed and
+  // the next is tried later. If all fail, page refresh mode is used for good.
+  var RESET_KEY = 'liftlog.voiceReset';
+  var RESET_TRICKS = ['mic-warmup', 'tick', 'speak'];
+  var heldStream = null;       // mic stream held open during a 'mic-warmup' recording
+  var trickInUse = null;       // trick used for the current recording
+  function resetState() {
+    try { return JSON.parse(localStorage.getItem(RESET_KEY)) || { failed: [], works: null }; } catch (e) { return { failed: [], works: null }; }
+  }
+  function saveResetState(s) { try { localStorage.setItem(RESET_KEY, JSON.stringify(s)); } catch (e) { /* ignore */ } }
+  function nextTrick() {
+    var s = resetState();
+    if (s.works) return s.works;
+    for (var i = 0; i < RESET_TRICKS.length; i++) if (s.failed.indexOf(RESET_TRICKS[i]) === -1) return RESET_TRICKS[i];
+    return null; // all failed → page refresh
+  }
+  function trickResult(trick, worked) {
+    if (!trick) return;
+    var s = resetState();
+    if (worked) { if (s.works !== trick) log('audio reset "' + trick + '" WORKS; keeping it'); s.works = trick; }
+    else {
+      log('audio reset "' + trick + '" did not help');
+      if (s.works === trick) s.works = null;
+      if (s.failed.indexOf(trick) === -1) s.failed.push(trick);
+      if (!nextTrickAfter(s)) log('all audio resets failed; using page refresh from now on');
+    }
+    saveResetState(s);
+  }
+  function nextTrickAfter(s) {
+    for (var i = 0; i < RESET_TRICKS.length; i++) if (s.failed.indexOf(RESET_TRICKS[i]) === -1) return RESET_TRICKS[i];
+    return null;
+  }
+  function releaseHeldStream() {
+    if (heldStream) { heldStream.getTracks().forEach(function (t) { t.stop(); }); heldStream = null; log('mic warm-up stream released'); }
+  }
+  var tickCtx = null;
+  // Run a trick, then call done(). Never blocks for long.
+  function runTrick(trick, done) {
+    var called = false;
+    var go = function (why) { if (called) return; called = true; log('reset ' + trick + ': ' + why); done(); };
+    setTimeout(function () { go('timeout'); }, 2500);
+    try {
+      if (trick === 'mic-warmup') {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return go('no getUserMedia');
+        navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+          releaseHeldStream(); heldStream = stream; go('mic open');
+        }, function (err) { go('getUserMedia failed: ' + (err && err.name)); });
+      } else if (trick === 'tick') {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return go('no AudioContext');
+        tickCtx = tickCtx || new AC();
+        var ctx = tickCtx;
+        (ctx.state === 'suspended' ? ctx.resume() : Promise.resolve()).then(function () {
+          var osc = ctx.createOscillator(), gain = ctx.createGain();
+          osc.frequency.value = 880; gain.gain.value = 0.06;
+          osc.connect(gain); gain.connect(ctx.destination);
+          osc.start(); osc.stop(ctx.currentTime + 0.06);
+          osc.onended = function () { setTimeout(function () { go('tick played'); }, 250); };
+        }, function () { go('resume failed'); });
+      } else if (trick === 'speak') {
+        if (!window.speechSynthesis) return go('no speechSynthesis');
+        var u = new SpeechSynthesisUtterance('Go');
+        u.lang = 'en-AU'; u.rate = 1.3; u.volume = 0.7;
+        u.onend = function () { setTimeout(function () { go('spoke'); }, 400); };
+        u.onerror = function (e) { go('speak error ' + (e && e.error)); };
+        speechSynthesis.cancel(); speechSynthesis.speak(u);
+      } else go('unknown');
+    } catch (e) { go('threw ' + (e && e.name)); }
+  }
+
   function oneShotMode() {
-    if (appleTouch) return true;
+    if (appleTouch) return !nextTrick();
     try { return localStorage.getItem(ONE_SHOT_KEY) === '1'; } catch (e) { return false; }
   }
 
@@ -588,6 +664,8 @@
       later('deaf', DEAF_HINT, function () {
         if (session && !finalText && !interimText) { log('nothing heard after ' + DEAF_HINT + 'ms'); lastError = 'deaf'; finish('deaf');
           try { localStorage.setItem(ONE_SHOT_KEY, '1'); } catch (e) { /* ignore */ }
+          if (trickInUse) trickResult(trickInUse, false);
+          trickInUse = null; releaseHeldStream();
           freshPage('deaf', 'Safari’s mic stopped hearing, so it was reset. Tap to try again.'); }
       });
     };
@@ -607,6 +685,7 @@
       }
       log('onresult' + tag + ' final="' + fin.trim() + '" interim="' + inter.trim() + '"');
       if (!live()) return; // late result after we already processed the command
+      if (entry.trick && (fin + inter).trim() && !entry.trickCredited) { entry.trickCredited = true; trickResult(entry.trick, true); }
       finalText = fin; interimText = inter;
       var text = (fin + inter).trim();
       if (text) {
@@ -637,6 +716,7 @@
     r.onend = function () {
       entry.ended = true; entry.endedAt = Date.now(); lastEndedAt = entry.endedAt;
       log('onend' + tag);
+      if (entry.trick) { releaseHeldStream(); }
       if (live()) finish('end');
       if (oneShotMode()) freshPageSoon('recognizer ended');
     };
@@ -646,6 +726,7 @@
 
   function startListening() {
     if (refreshPending) { log('tap ignored: page refreshing'); return; }
+    var trick = (appleTouch && needsFreshPage) ? nextTrick() : null;
     if (needsFreshPage && oneShotMode()) {
       // Couldn't refresh automatically (e.g. you were typing): do it now; tap again after.
       log('page already used its dictation; refreshing before listening');
@@ -686,9 +767,17 @@
     })();
 
     function launch() {
+      if (trick && !launch.didTrick) {
+        launch.didTrick = true;
+        trickInUse = trick;
+        log('2nd+ dictation on this page: trying audio reset "' + trick + '"');
+        runTrick(trick, function () { if (session === mySession) launch(); });
+        return;
+      }
       try {
         current = makeRecognizer();
-        current.r.start(); log('start() ok');
+        current.trick = trick;
+        current.r.start(); log('start() ok' + (trick ? ' (after ' + trick + ')' : ''));
       } catch (e) {
         log('start() threw ' + (e && e.name));
         try {
