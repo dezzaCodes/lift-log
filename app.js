@@ -429,30 +429,36 @@
 
   // ---------------------------------------------------------------- voice
   //
-  // iOS Safari is fragile between recognition sessions. Measured on an iPhone
-  // (iOS 18.7, voice log): calling start() again on a recognizer that already
-  // finished gives a live mic but never any speech. So:
-  //  * Use a NEW recognizer for every recording.
-  //  * Never abort() a recognizer that ended normally; just drop it.
-  //  * Watchdogs for missing start/end events; a session that had to be forced,
-  //    or heard nothing at all, gets a brand-new recognizer next time.
-  //  * Every event goes into a small log (History › Voice log) for debugging.
+  // iOS Safari (WebKit) has a bug where, after the first dictation in a page,
+  // later recognizers get `start`/`audiostart` but never hear speech. Voice logs
+  // from an iPhone (iOS 18.7, Safari 27.2) and other developers' reports point to:
+  //   - calling stop() or abort() poisons every later session, and
+  //   - restarting a finished recognizer never hears speech.
+  // So the rules here are:
+  //   * A NEW recognizer for every recording.
+  //   * NEVER call stop() or abort(). When you pause (or tap), the command is
+  //     processed straight away and the recognizer is left to end on its own.
+  //   * Only start the next recognizer once the previous one has ended, plus a
+  //     short gap.
+  //   * If a session goes deaf anyway, offer Reload (a fresh page fixes it).
+  // Every event is logged (History › Voice log) for debugging.
 
   var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   var IDLE_HINT = 'Tap and say “squat 60 kilos 8 reps” or “squat tips”';
   var START_TIMEOUT = 4000;   // no `start` event by then → give up, let the user retry
-  var SILENCE_COMMIT = 1500;  // no new words for this long → finish and process
-  var STOP_GRACE = 1500;      // after stop(), wait this long for `end`, then force it
-  var DEAF_HINT = 6000;       // started but nothing heard by then → say so
+  var SOFT_COMMIT = 1800;     // no new words for this long → process now (engine keeps draining)
+  var END_GRACE = 1500;       // after an error, wait this long for `end`
+  var DEAF_HINT = 7000;       // started but nothing heard by then → say so
   var MAX_SESSION = 15000;    // hard cap on one listening session
+  var RESTART_GAP = 450;      // wait after the previous recognizer ended
+  var DRAIN_WAIT = 4000;      // longest we'll wait for the previous recognizer to end
 
-  var recognizer = null;      // the reused instance
-  var engineActive = false;   // start() called and `end` not yet seen
-  var freshNext = false;      // replace the recognizer before the next session
-  var lastAbortAt = 0;        // iOS can hold the mic briefly after abort()
-  var MIC_RELEASE = 1000;
-  var session = 0;            // current session number (0 = idle)
-  var listening = false, finalText = '', interimText = '', lastError = '', heardAudio = false;
+  var current = null;         // { r, n, ended, endedAt } — the newest recognizer
+  var instanceCount = 0;
+  var lastEndedAt = 0;
+  var session = 0;            // id of the live session (0 = idle)
+  var sessionSeq = 0;         // ever-increasing, so old recognizers can't touch new sessions
+  var listening = false, finalText = '', interimText = '', lastError = '', heardSpeech = false;
   var timers = {};
 
   // ---- voice log (for diagnosing device-specific bugs)
@@ -544,40 +550,34 @@
   }
 
   function makeRecognizer() {
-    var r = new Recognition();
+    var entry = { r: new Recognition(), n: ++instanceCount, ended: false, endedAt: 0, session: session };
+    var r = entry.r;
     r.lang = 'en-AU';
     r.interimResults = true;
     r.continuous = false;
     r.maxAlternatives = 1;
-    // Handlers check `r === recognizer` so a replaced instance can't touch the UI.
-    var mine = function (name, fn) {
-      return function (ev) {
-        if (r !== recognizer) { log('ignored ' + name + ' from old recognizer'); return; }
-        fn(ev || {});
-      };
-    };
-    r.onstart = mine('start', function () {
-      log('onstart');
+    var tag = ' [r' + entry.n + ']';
+    // UI handlers only act for the recognizer made for the session that's live now
+    // (an older one can still be finishing in the background).
+    var live = function () { return session !== 0 && entry === current && entry.session === session; };
+
+    r.onstart = function () {
+      log('onstart' + tag);
+      if (!live()) return;
       clearTimeout(timers.start);
-      if (session) {
-        voiceStatus('Listening… speak now', 'live');
-        later('max', MAX_SESSION, function () { log('max session reached'); stopListening(); });
-        later('deaf', DEAF_HINT, function () {
-          if (session && !finalText && !interimText) {
-            log('nothing heard after ' + DEAF_HINT + 'ms, stopping');
-            lastError = 'no-speech';
-            stopListening();
-          }
-        });
-      }
-    });
-    r.onaudiostart = mine('audiostart', function () { heardAudio = true; log('onaudiostart'); });
-    r.onsoundstart = mine('soundstart', function () { log('onsoundstart'); });
-    r.onspeechstart = mine('speechstart', function () { log('onspeechstart'); if (session) voiceStatus('Hearing you…', 'live'); });
-    r.onspeechend = mine('speechend', function () { log('onspeechend'); });
-    r.onaudioend = mine('audioend', function () { log('onaudioend'); });
-    r.onnomatch = mine('nomatch', function () { log('onnomatch'); });
-    r.onresult = mine('result', function (ev) {
+      voiceStatus('Listening… speak now', 'live');
+      later('max', MAX_SESSION, function () { log('max session reached'); softFinish('max'); });
+      later('deaf', DEAF_HINT, function () {
+        if (session && !finalText && !interimText) { log('nothing heard after ' + DEAF_HINT + 'ms'); lastError = 'deaf'; finish('deaf'); }
+      });
+    };
+    r.onaudiostart = function () { log('onaudiostart' + tag); };
+    r.onsoundstart = function () { log('onsoundstart' + tag); };
+    r.onspeechstart = function () { log('onspeechstart' + tag); if (live()) { heardSpeech = true; voiceStatus('Hearing you…', 'live'); } };
+    r.onspeechend = function () { log('onspeechend' + tag); };
+    r.onaudioend = function () { log('onaudioend' + tag); };
+    r.onnomatch = function () { log('onnomatch' + tag); };
+    r.onresult = function (ev) {
       // Rebuild from the full results list: iOS sometimes resends earlier results.
       var fin = '', inter = '';
       for (var i = 0; i < ev.results.length; i++) {
@@ -585,8 +585,8 @@
         if (res.isFinal) fin += res[0].transcript + ' ';
         else inter += res[0].transcript + ' ';
       }
-      log('onresult final="' + fin.trim() + '" interim="' + inter.trim() + '"');
-      if (!session) return; // late result after we finished
+      log('onresult' + tag + ' final="' + fin.trim() + '" interim="' + inter.trim() + '"');
+      if (!live()) return; // late result after we already processed the command
       finalText = fin; interimText = inter;
       var text = (fin + inter).trim();
       if (text) {
@@ -594,103 +594,89 @@
         voiceStatus('Hearing you…', 'live');
         showWords(text, true);
         showPreview(text);
-        // iOS often never marks a result final; commit after a short pause.
-        later('silence', SILENCE_COMMIT, function () { log('silence commit'); stopListening(); });
+        if (fin.trim() && !inter.trim()) {
+          // Final result: done. (iOS usually fires `end` right after.)
+          later('soft', 250, function () { softFinish('final'); });
+        } else {
+          // iOS may never mark it final; process after a pause, without stopping the engine.
+          later('soft', SOFT_COMMIT, function () { log('pause, processing'); softFinish('pause'); });
+        }
       }
-    });
-    r.onerror = mine('error', function (ev) {
-      log('onerror ' + ev.error + (ev.message ? ' (' + ev.message + ')' : ''));
-      lastError = ev.error || 'unknown';
+    };
+    r.onerror = function (ev) {
+      log('onerror' + tag + ' ' + (ev && ev.error) + (ev && ev.message ? ' (' + ev.message + ')' : ''));
+      if (!live()) return;
+      lastError = (ev && ev.error) || 'unknown';
       if (lastError === 'not-allowed' || lastError === 'service-not-allowed') {
         showFallback('Microphone access is blocked. Allow it in Settings › Safari › Microphone, or use the box above.');
       } else if (lastError === 'network') {
         showFallback('Voice needs a connection. Use the keyboard mic in the box above.');
       }
-      if (lastError === 'audio-capture' || lastError === 'aborted') freshNext = true;
-      // Some iOS versions fire `error` without `end`.
-      if (session) later('stop', STOP_GRACE, function () { log('no end after error'); finish('error-no-end'); });
-    });
-    r.onend = mine('end', function () {
-      log('onend');
-      engineActive = false;
-      finish('end');
-    });
-    log('created recognizer');
-    return r;
-  }
-
-  function replaceRecognizer(reason) {
-    log('replacing recognizer: ' + reason);
-    var old = recognizer;
-    recognizer = null; // its handlers now ignore themselves
-    if (old && engineActive) { try { old.abort(); lastAbortAt = Date.now(); } catch (e) { /* ignore */ } }
-    engineActive = false;
-    recognizer = makeRecognizer();
+      later('errEnd', END_GRACE, function () { log('no end after error'); finish('error'); });
+    };
+    r.onend = function () {
+      entry.ended = true; entry.endedAt = Date.now(); lastEndedAt = entry.endedAt;
+      log('onend' + tag);
+      if (live()) finish('end');
+    };
+    log('created recognizer' + tag);
+    return entry;
   }
 
   function startListening() {
     clearTimers();
-    finalText = ''; interimText = ''; lastError = ''; heardAudio = false;
-    session++;
-    try {
-      if (recognizer && engineActive) replaceRecognizer('previous session never ended'); // aborts the stuck one
-      else { recognizer = null; recognizer = makeRecognizer(); } // fresh, and the old one is left alone
-    } catch (e) {
-      log('constructor threw ' + (e && e.name));
-      voiceStatus('Voice isn’t available here. Use the box below.', 'error'); showFallback(); session = 0; return;
-    }
-    freshNext = false;
-
+    finalText = ''; interimText = ''; lastError = ''; heardSpeech = false;
+    session = ++sessionSeq;
+    var mySession = session;
     setListening(true);
     voiceStatus('Starting mic…', 'live');
     $('vlog-quick').hidden = true;
     showWords('', true);
     showPreview('');
-    var mySession = session;
-    later('start', START_TIMEOUT, function () {
+    later('start', START_TIMEOUT + DRAIN_WAIT, function () {
       if (session !== mySession) return;
-      log('start timeout');
-      lastError = 'start-timeout';
-      finish('start-timeout');
+      log('start timeout'); lastError = 'start-timeout'; finish('start-timeout');
     });
 
-    var wait = MIC_RELEASE - (Date.now() - lastAbortAt);
-    if (wait > 0) {
-      // Just aborted a stuck session: give iOS a moment to release the mic.
-      log('waiting ' + wait + 'ms for mic release');
-      later('delayStart', wait, function () { if (session === mySession) beginRecognition(); });
-    } else {
-      beginRecognition();
-    }
-  }
+    // Let the previous recognizer finish on its own, then leave a short gap.
+    var prev = current;
+    var waited = 0;
+    (function whenReady() {
+      if (session !== mySession) return;
+      if (prev && !prev.ended && waited < DRAIN_WAIT) {
+        if (!waited) log('waiting for previous recognizer to end');
+        waited += 100;
+        timers.drain = setTimeout(whenReady, 100);
+        return;
+      }
+      if (prev && !prev.ended) log('previous recognizer still running after ' + DRAIN_WAIT + 'ms; starting anyway');
+      var gap = RESTART_GAP - (Date.now() - lastEndedAt);
+      if (gap > 0) { log('gap ' + gap + 'ms'); timers.gap = setTimeout(function () { if (session === mySession) launch(); }, gap); }
+      else launch();
+    })();
 
-  function beginRecognition() {
-    try {
-      recognizer.start(); engineActive = true; log('start() ok');
-    } catch (e) {
-      log('start() threw ' + (e && e.name));
-      // Usually InvalidStateError: the old session is still alive. Retry once on a fresh one,
-      // still inside this tap so iOS allows it.
+    function launch() {
       try {
-        replaceRecognizer('start threw');
-        recognizer.start(); engineActive = true; log('retry start() ok');
-      } catch (e2) {
-        log('retry start() threw ' + (e2 && e2.name));
-        lastError = (e2 && e2.name) || 'start-failed';
-        finish('start-failed');
+        current = makeRecognizer();
+        current.r.start(); log('start() ok');
+      } catch (e) {
+        log('start() threw ' + (e && e.name));
+        try {
+          current = makeRecognizer();
+          current.r.start(); log('retry start() ok');
+        } catch (e2) {
+          log('retry start() threw ' + (e2 && e2.name));
+          lastError = (e2 && e2.name) || 'start-failed';
+          finish('start-failed');
+        }
       }
     }
   }
 
-  function stopListening() {
-    if (!session) { setListening(false); return; }
-    voiceStatus('Got it, working it out…', 'live');
-    clearTimeout(timers.silence);
-    clearTimeout(timers.deaf);
-    if (recognizer && engineActive) { try { recognizer.stop(); log('stop()'); } catch (e) { log('stop() threw ' + (e && e.name)); } }
-    // If `end` never arrives (an iOS bug), finish anyway.
-    later('stop', STOP_GRACE, function () { log('no end after stop'); finish('stop-timeout'); });
-  }
+  // Tap while listening, a pause, or the time limit: use what we have now.
+  // Deliberately does NOT call stop()/abort() (that breaks later sessions on iOS).
+  function softFinish(reason) { finish(reason); }
+  function stopListening() { log('tap to finish'); softFinish('tap'); }
 
   var ERROR_TEXT = {
     'no-speech': 'Didn’t hear anything. Tap the mic and try again.',
@@ -699,22 +685,17 @@
     'service-not-allowed': 'Microphone access is blocked.',
     'network': 'Voice needs a connection.',
     'start-timeout': 'The mic didn’t start. Tap to try again.',
+    'deaf': 'Safari’s mic isn’t hearing anything. Tap Reload below (your sets are kept).',
     'aborted': 'Stopped. Tap the mic to try again.'
   };
 
-  // Idempotent: ends the current session, resets the UI and processes the words.
+  // Idempotent: ends the current session in the UI and processes the words.
   function finish(reason) {
     if (!session) return;
     log('finish: ' + reason);
     session = 0;
     clearTimers();
     setListening(false);
-    if (engineActive) {
-      // Forced finish: the engine never reported `end`. Free it, and start clean next time.
-      try { recognizer && recognizer.abort(); lastAbortAt = Date.now(); } catch (e) { /* ignore */ }
-      engineActive = false;
-      freshNext = true;
-    }
 
     var text = (finalText + ' ' + interimText).replace(/\s+/g, ' ').trim();
     if (text) {
@@ -723,11 +704,11 @@
       showPreview('');
       handleCommand(text);
     } else {
-      freshNext = true; // heard nothing: try a brand-new recognizer next time
-      $('vlog-quick').hidden = false;
       voiceStatus(ERROR_TEXT[lastError] || (lastError ? 'Voice error (' + lastError + '). Tap to try again.' : 'Didn’t hear anything. Tap the mic and try again.'), 'error');
       showWords(IDLE_HINT);
       showPreview('');
+      $('vlog-quick').hidden = false;
+      $('vlog-reload').hidden = !(lastError === 'deaf' || lastError === 'no-speech' || lastError === 'aborted' || !lastError);
     }
   }
 
@@ -1175,6 +1156,7 @@
     $('voice-log-open').addEventListener('click', openVoiceLog);
     $('sheet-share').addEventListener('click', shareVoiceLog);
     $('vlog-copy').addEventListener('click', copyVoiceLog);
+    $('vlog-reload').addEventListener('click', function () { log('reload pressed'); location.reload(); });
     $('vlog-share').addEventListener('click', shareVoiceLog);
     $('h-next-tips').addEventListener('click', function () { openTips(historyExercise); });
     $('h-next-log').addEventListener('click', function () {
