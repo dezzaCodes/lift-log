@@ -683,7 +683,7 @@
       log('onstart' + tag);
       if (!live()) return;
       clearTimeout(timers.start);
-      voiceStatus(entry.continuation ? 'Keep going…' : 'Listening… speak now', 'live');
+      voiceStatus(entry.continuation ? 'Keep going' : 'Listening', 'live');
       later('max', MAX_SESSION, function () { log('max session reached'); softFinish('max'); });
       if (entry.continuation) {
         // Listening again after a mid-command pause: no more words → use what we have.
@@ -707,7 +707,7 @@
     };
     r.onaudiostart = function () { log('onaudiostart' + tag); };
     r.onsoundstart = function () { log('onsoundstart' + tag); };
-    r.onspeechstart = function () { log('onspeechstart' + tag); if (live()) { heardSpeech = true; voiceStatus('Hearing you…', 'live'); } };
+    r.onspeechstart = function () { log('onspeechstart' + tag); if (live()) { heardSpeech = true; voiceStatus('Hearing', 'live'); } };
     r.onspeechend = function () { log('onspeechend' + tag); };
     r.onaudioend = function () { log('onaudioend' + tag); };
     r.onnomatch = function () { log('onnomatch' + tag); };
@@ -730,7 +730,7 @@
       var text = joined(finalText, inter);
       if (text) {
         clearTimeout(timers.deaf);
-        voiceStatus('Hearing you…', 'live');
+        voiceStatus('Hearing', 'live');
         showWords(text, true);
         showPreview(text);
         var complete = commandComplete(text);
@@ -790,7 +790,7 @@
     session = ++sessionSeq;
     var mySession = session;
     setListening(true);
-    voiceStatus('Starting mic…', 'live');
+    voiceStatus('Starting mic', 'live');
     showWords('', true);
     showPreview('');
     later('start', START_TIMEOUT + DRAIN_WAIT, function () {
@@ -854,7 +854,7 @@
     segments++;
     carry = soFar; finalText = soFar; interimText = '';
     log('command incomplete ("' + soFar + '"); listening for more (segment ' + (segments + 1) + ')');
-    voiceStatus('Keep going…', 'live');
+    voiceStatus('Keep going', 'live');
     showWords(soFar, true); showPreview(soFar);
     clearTimeout(timers.soft);
     var trick = appleTouch ? nextTrick() : null;
@@ -897,7 +897,7 @@
       handleCommand(text);
     } else {
       voiceStatus(ERROR_TEXT[lastError] || (lastError ? 'Voice error (' + lastError + '). Tap to try again.' : 'Didn’t hear anything. Tap the mic and try again.'), 'error');
-      showWords(IDLE_HINT);
+      showWords('');
       showPreview('');
     }
   }
@@ -996,16 +996,16 @@
       case 'starting':
         f.state = 'active';
         setListening(true);
-        voiceStatus('Starting mic…', 'live');
+        voiceStatus('Starting mic', 'live');
         showWords('', true); showPreview('');
         break;
-      case 'listening': voiceStatus('Listening… speak now', 'live'); break;
-      case 'speech': voiceStatus('Hearing you…', 'live'); break;
+      case 'listening': voiceStatus('Listening', 'live'); break;
+      case 'speech': voiceStatus('Hearing', 'live'); break;
       case 'words':
-        voiceStatus('Hearing you…', 'live');
+        voiceStatus('Hearing', 'live');
         showWords(m.text, true); showPreview(m.text);
         break;
-      case 'stopping': voiceStatus('Got it, working it out…', 'live'); break;
+      case 'stopping': voiceStatus('Working', 'live'); break;
       case 'end':
         log('[' + f.id + '] end: ' + m.reason + (m.error ? ' (' + m.error + ')' : '') + ' text="' + (m.text || '') + '"');
         setListening(false);
@@ -1018,7 +1018,7 @@
         } else {
           var deafish = !m.error || m.error === 'deaf' || m.error === 'no-speech' || m.error === 'aborted';
           if (deafish) frameDeafRun++;
-          showWords(IDLE_HINT); showPreview('');
+          showWords(''); showPreview('');
           if (frameDeafRun >= 2) {
             // Fresh documents are deaf too, so the bug is tab-wide: switch to page refresh.
             log('two deaf iframe recordings in a row; switching to page-refresh mic mode');
@@ -1103,6 +1103,40 @@
     log('screen restored after fresh page');
     return true;
   }
+
+  // ---- stop listening when the app goes to the background
+  // (minimised, switched away from, or the phone locked): end the recording,
+  // release the microphone and stop Safari's recognizer, so nothing keeps
+  // recording while you're not looking at the app.
+  function stopAllListening(why) {
+    var wasLive = !!session;
+    if (session) { userFinished = true; log('app hidden (' + why + '): finishing recording'); finish('hidden'); }
+    releaseHeldStream();
+    if (current && !current.ended) {
+      try { current.r.abort(); log('recognizer aborted (' + why + ')'); } catch (e) { /* ignore */ }
+    }
+    if (tickCtx && tickCtx.state === 'running') { try { tickCtx.suspend(); } catch (e) { /* ignore */ } }
+    try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch (e) { /* ignore */ }
+    if (framesActive) frames.forEach(function (f) {
+      try { f.el.contentWindow.postMessage({ liftVoiceCmd: 'finish' }, location.origin); } catch (e) { /* ignore */ }
+    });
+    return wasLive;
+  }
+  // iOS tears down the page's audio session in the background, so Safari's
+  // recognizer is dead when you come back. If voice was used on this page, take
+  // a fresh page right as you return (the screen is restored), so the next tap works.
+  var leftWithVoiceUsed = false;
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) {
+      stopAllListening('hidden');
+      leftWithVoiceUsed = appleTouch && needsFreshPage;
+    } else if (leftWithVoiceUsed) {
+      leftWithVoiceUsed = false;
+      log('back from background after using voice: fresh page');
+      freshPage('returned to app');
+    }
+  });
+  window.addEventListener('pagehide', function () { stopAllListening('pagehide'); });
 
   // Show the log in the bottom sheet, with a Copy button.
   function openVoiceLog() {

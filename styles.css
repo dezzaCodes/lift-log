@@ -103,30 +103,29 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 @media (prefers-reduced-motion: reduce) {
   .mic.listening::before, .mic.listening::after { animation: none; opacity: 0.6; transform: scale(1.15); }
 }
-.transcript {
-  min-height: 48px; margin: 26px 8px 0; text-align: center;
-  font-size: 19px; line-height: 1.35; color: var(--muted); max-width: 420px;
+/* One line under the mic: "● Status  your words" */
+.voice-line {
+  margin: 20px 8px 0; max-width: 440px; min-height: 26px; text-align: center;
+  font-size: 17px; line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+.transcript { color: var(--muted); }
 .transcript.live { color: var(--text); }
-.transcript:empty { display: none; }
-
 .voice-status {
-  display: inline-flex; align-items: center; gap: 8px;
-  margin: 28px 0 0; padding: 6px 12px; border-radius: 999px;
-  font-size: 14px; font-weight: 600; color: var(--muted); background: var(--surface);
-  border: 1px solid var(--line); text-align: center; max-width: 100%;
+  display: inline-flex; align-items: center; gap: 6px; margin-right: 8px; vertical-align: 1px;
+  font-size: 13px; font-weight: 700; letter-spacing: 0.02em; color: var(--muted); white-space: nowrap;
 }
 .voice-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
 .voice-status.live { color: var(--text); }
 .voice-status.live::before { background: var(--accent); animation: blink 1s ease-in-out infinite; }
+.voice-status.done { color: var(--accent); }
 .voice-status.done::before { background: var(--accent); }
-.voice-status.error { color: #ffc2c2; }
+.voice-status.error { color: #ffc2c2; font-weight: 600; white-space: normal; }
 .voice-status.error::before { background: var(--danger); }
-.voice-status + .transcript { margin-top: 14px; }
 @keyframes blink { 50% { opacity: 0.25; } }
 
 .parse-preview {
-  margin: 8px 8px 0; text-align: center; font-size: 15px; font-weight: 600; color: var(--accent);
+  margin: 4px 8px 0; text-align: center; font-size: 15px; font-weight: 600; color: var(--accent);
 }
 
 .fallback { display: flex; gap: 8px; width: 100%; max-width: 420px; margin-top: 14px; }

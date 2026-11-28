@@ -33,8 +33,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Z"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
         </div>
-        <p id="voice-status" class="voice-status" role="status" aria-live="polite" hidden></p>
-        <p id="transcript" class="transcript" aria-live="polite">Tap and say “squat 60 kilos 8 reps” or “squat tips”</p>
+        <p class="voice-line" aria-live="polite">
+          <span id="voice-status" class="voice-status" role="status" hidden></span>
+          <span id="transcript" class="transcript">Tap and say “squat 60 kilos 8 reps” or “squat tips”</span>
+        </p>
         <p id="parse-preview" class="parse-preview" hidden></p>
 
         <form id="fallback" class="fallback" hidden autocomplete="off">
@@ -157,7 +159,7 @@
           <input id="import-file" type="file" accept="application/json,.json" hidden>
         </div>
         <button type="button" id="clear" class="link danger small">Clear all data</button>
-        <p class="muted small version">Lift Log v1.15 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
+        <p class="muted small version">Lift Log v1.16 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
       </section>
     </section>
   </main>

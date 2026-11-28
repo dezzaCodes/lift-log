@@ -1,5 +1,5 @@
 /* Lift Log service worker: caches the app shell so it works offline. */
-const CACHE = 'liftlog-shell-v18';
+const CACHE = 'liftlog-shell-v19';
 const SHELL = [
   './',
   './index.html',
