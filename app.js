@@ -758,6 +758,9 @@
 
   function framesUsable() {
     if (!window.postMessage || location.protocol === 'file:') return false;
+    // iPhone voice logs (v1.11) proved the limit is per tab, not per document:
+    // iframes go deaf too. Use page refresh there from the start.
+    if (appleTouch) return false;
     try { return localStorage.getItem(FRAME_FAIL_KEY) !== '1'; } catch (e) { return true; }
   }
 

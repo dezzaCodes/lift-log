@@ -12,7 +12,9 @@
         "incline bench press",
         "incline barbell",
         "bench press",
-        "bench"
+        "bench",
+        "benchpress",
+        "bench pressed"
       ]
     },
     {
@@ -74,7 +76,9 @@
       "aliases": [
         "pull up",
         "pullup",
-        "chin up"
+        "chin up",
+        "pull-ups",
+        "chin-up"
       ]
     },
     {
@@ -105,7 +109,8 @@
       "name": "Deadlift",
       "aliases": [
         "dead lift",
-        "conventional deadlift"
+        "conventional deadlift",
+        "deadlifts"
       ]
     },
     {
@@ -113,7 +118,9 @@
       "aliases": [
         "RDL",
         "Romanian",
-        "stiff leg deadlift"
+        "stiff leg deadlift",
+        "romanian dead lift",
+        "rdls"
       ]
     },
     {
@@ -163,7 +170,9 @@
       "name": "Squat",
       "aliases": [
         "back squat",
-        "barbell squat"
+        "barbell squat",
+        "squad",
+        "squads"
       ]
     },
     {

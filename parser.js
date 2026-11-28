@@ -92,7 +92,20 @@
     return out;
   }
 
-  function prepare(text) { return convertNumbers(normalise(text)); }
+  // "to"/"too" (and "for") right before a unit word are misheard numbers: "10 kg to reps" → 2 reps.
+  var UNIT_WORDS = { rep: 1, wrap: 1, rap: 1, rip: 1, rib: 1, drop: 1, kg: 1, kilo: 1, kilogram: 1, second: 1, sec: 1, set: 1, time: 1 };
+  function fixHomophones(tokens) {
+    return tokens.map(function (w, i) {
+      var next = tokens[i + 1];
+      if (next && UNIT_WORDS[next]) {
+        if (w === 'to' || w === 'too') return '2';
+        if (w === 'for' && UNIT_WORDS[next] && next !== 'kg' && next !== 'kilo' && next !== 'kilogram') return '4';
+      }
+      return w;
+    });
+  }
+
+  function prepare(text) { return convertNumbers(fixHomophones(normalise(text))); }
 
   // ---------- 3. Exercise aliases ----------
 
@@ -122,7 +135,8 @@
 
   var KG = { kg: 1, kilo: 1, kilogram: 1, kgs: 1, kilogramme: 1 };
   var LB = { lb: 1, pound: 1, lbs: 1 };
-  var REP = { rep: 1, time: 1, repetition: 1 };
+  // Includes words Safari's recognizer often hears instead of "reps" (from real iPhone logs).
+  var REP = { rep: 1, time: 1, repetition: 1, wrap: 1, rap: 1, rip: 1, rib: 1, drop: 1, rapp: 1, wrep: 1 };
   var SEC = { second: 1, sec: 1 };
   var SET = { set: 1 };
 

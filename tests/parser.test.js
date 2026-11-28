@@ -248,3 +248,41 @@ test('"bench stats"', () => {
 test('logging still works with numbers present', () => {
   check('squat 60 kilos 8 reps', { intent: 'log' });
 });
+
+// ---- Real iPhone Safari transcripts (voice logs) ----------------------------
+
+test('"Squad 10 kg two wraps" → Squat, 10 kg, 2 reps', () => {
+  check('Squad 10 kg two wraps', { exercise: 'Squat', weightKg: 10, reps: 2 });
+});
+
+test('"Squad 5KG2 wraps" → Squat, 5 kg, 2 reps', () => {
+  check('Squad 5KG2 wraps', { exercise: 'Squat', weightKg: 5, reps: 2 });
+});
+
+test('"Benchpress 6 kg 10 reps" (one word)', () => {
+  check('Benchpress 6 kg 10 reps', { exercise: 'Incline barbell press', weightKg: 6, reps: 10 });
+});
+
+test('"Dead lift 10 kg to reps" → 2 reps', () => {
+  check('Dead lift 10 kg to reps', { exercise: 'Deadlift', weightKg: 10, reps: 2 });
+});
+
+test('"Dead lift 2KG5 ribs" → 2 kg, 5 reps', () => {
+  check('Dead lift 2KG5 ribs', { exercise: 'Deadlift', weightKg: 2, reps: 5 });
+});
+
+test('"Dead lift 5KG2 drops" → 5 kg, 2 reps', () => {
+  check('Dead lift 5KG2 drops', { exercise: 'Deadlift', weightKg: 5, reps: 2 });
+});
+
+test('"Bicep curl 17 KG 16 reps"', () => {
+  check('Bicep curl 17 KG 16 reps', { exercise: 'Incline dumbbell curl', weightKg: 17, reps: 16 });
+});
+
+test('"for" still means reps prefix: "lateral raise 10 kg for 12"', () => {
+  check('lateral raise 10 kg for 12', { weightKg: 10, reps: 12 });
+});
+
+test('"go to the squat rack" style "to" is not a number', () => {
+  check('tips to squat', { exercise: 'Squat', intent: 'tips' });
+});
