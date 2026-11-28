@@ -26,7 +26,17 @@ keyboard's dictation mic, speak, and press Go.
 | "Copenhagen plank 20 seconds" | Logs a 20-second hold |
 | "60 kilos 8 reps" | Uses the last exercise you logged |
 | "Undo" / "delete last" / "scratch that" | Removes the most recent set |
-| "Tips for deadlift" / "how do I do a hip thrust" / "form squat" | Opens the form guide |
+| "Squat tips" / "tips for deadlift" / "how do I do a hip thrust" | Opens the form guide in a bottom sheet |
+| "Exercise tips" | Tips for the exercise you're logging (or your last one) |
+| "Squat history" / "progress on hip thrust" / "bench stats" | Opens that exercise's History page |
+| "Exercise history" | History for the exercise you're logging (or your last one) |
+
+Dismissed a tips sheet? Tap **Review … tips** under the mic to bring it back.
+
+History shows a **Next session** suggestion (double progression using the plan's rep
+ranges: 6–10 for compound lifts, 10–15 for isolation), plus your best, last session,
+4-week change, chart and every set. The dots in the top right show which days you trained
+this week.
 
 Every command opens a confirm card first; nothing is saved until you tap **Save**.
 Pounds are converted to kg. Number words ("twelve and a half", "sixty point five") work too.
@@ -45,11 +55,12 @@ index.html            app shell
 styles.css            dark theme
 app.js                UI, storage, voice, chart, backup
 parser.js             parse(text) → {exercise, weightKg, reps, unit, sets, intent}
+progress.js           next-session weight/reps suggestion
 data/exercises.js     exercises + aliases, both training plans, full form guide
 sw.js                 service worker (offline app shell)
 manifest.webmanifest  PWA manifest
 icons/                app icons
-tests/parser.test.js  parser unit tests
+tests/                parser + progress unit tests
 ```
 
 Run the tests with `node --test`. Serve locally with `python3 -m http.server` and open

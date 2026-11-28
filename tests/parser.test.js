@@ -208,3 +208,43 @@ test('every canonical name parses to itself', () => {
     assert.equal(parse(`${e.name} 10 kg 10 reps`).exercise, e.name, e.name);
   }
 });
+
+// ---- Tips phrasing ---------------------------------------------------------
+
+test('"squat tips" (tip word after the exercise)', () => {
+  check('squat tips', { exercise: 'Squat', intent: 'tips' });
+});
+
+test('"exercise tips for bulgarian split squat"', () => {
+  check('exercise tips for bulgarian split squat', { exercise: 'Bulgarian split squat', intent: 'tips' });
+});
+
+test('"show me the tips on lat pulldown"', () => {
+  check('show me the tips on lat pulldown', { exercise: 'Lat pulldown', intent: 'tips' });
+});
+
+test('"exercise tips" with no exercise named', () => {
+  check('exercise tips', { exercise: null, intent: 'tips' });
+});
+
+// ---- History intent ---------------------------------------------------------
+
+test('"squat history" opens history', () => {
+  check('squat history', { exercise: 'Squat', intent: 'history' });
+});
+
+test('"exercise history" with no exercise named', () => {
+  check('exercise history', { exercise: null, intent: 'history' });
+});
+
+test('"show my progress on romanian deadlift"', () => {
+  check('show my progress on romanian deadlift', { exercise: 'Romanian deadlift', intent: 'history' });
+});
+
+test('"bench stats"', () => {
+  check('bench stats', { exercise: 'Incline barbell press', intent: 'history' });
+});
+
+test('logging still works with numbers present', () => {
+  check('squat 60 kilos 8 reps', { intent: 'log' });
+});

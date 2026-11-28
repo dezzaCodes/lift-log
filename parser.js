@@ -135,6 +135,7 @@
 
     // Intent
     if (/ (undo|scratch that|delete last|delete the last|remove last) /.test(joined)) result.intent = 'undo';
+    else if (/ (history|progress|stat|statistic|chart) /.test(joined)) result.intent = 'history';
     else if (/ (tip|how|form|technique|guide) /.test(joined)) result.intent = 'tips';
 
     var m = matchExercise(tokens);
@@ -142,7 +143,7 @@
       result.exercise = m.alias.name;
       if (m.alias.timed) result.unit = 'sec';
     }
-    if (result.intent === 'undo') return result;
+    if (result.intent === 'undo' || result.intent === 'history') return result;
 
     var tk = m.tokens;
     var used = {};

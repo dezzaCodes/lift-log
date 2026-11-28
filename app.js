@@ -279,18 +279,90 @@
     body += block('setup', 'Setup', t.setup) + block('do', 'Do', t['do']) + block('avoid', 'Avoid', t.avoid) +
       block('rules', 'Rules for every exercise', DATA.rules);
     $('sheet-body').innerHTML = body;
+    clearTimeout(sheetCloseTimer);
+    var sheet = $('sheet');
+    sheet.classList.remove('closing', 'dragging');
+    $('sheet-panel').style.transform = '';
+    $('sheet-panel').style.removeProperty('--drag');
+    sheet.hidden = false;
     $('sheet-body').scrollTop = 0;
-    $('sheet').hidden = false;
     document.body.style.overflow = 'hidden';
+    prefs.lastTips = name;
+    savePrefs(prefs);
+    updateRecall();
     function block(cls, title, items) {
       return '<section class="tip-block ' + cls + '"><h3>' + title + '</h3><ul>' +
         items.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></section>';
     }
   }
 
-  function closeTips() {
-    $('sheet').hidden = true;
+  var sheetCloseTimer;
+  function closeTips(immediate) {
+    var sheet = $('sheet');
+    if (sheet.hidden) return;
     document.body.style.overflow = '';
+    var done = function () {
+      sheet.hidden = true;
+      sheet.classList.remove('closing', 'dragging');
+      $('sheet-panel').style.transform = '';
+      $('sheet-panel').style.removeProperty('--drag');
+      updateRecall();
+    };
+    clearTimeout(sheetCloseTimer);
+    if (immediate === true) return done();
+    sheet.classList.add('closing');
+    sheetCloseTimer = setTimeout(done, 220);
+  }
+
+  // "Review <exercise> tips" button on the Log tab, for the last tips you opened.
+  function updateRecall() {
+    var name = prefs.lastTips;
+    var btn = $('tips-recall');
+    if (!name || !EX_BY_NAME[name] || !$('sheet').hidden) { btn.hidden = true; return; }
+    $('tips-recall-label').textContent = 'Review ' + name + ' tips';
+    btn.hidden = false;
+  }
+
+  // Swipe the sheet header down to dismiss it.
+  function setupSheetDrag() {
+    var head = $('sheet-drag'), panel = $('sheet-panel'), sheet = $('sheet');
+    var y0 = null, dy = 0, t0 = 0;
+    head.addEventListener('pointerdown', function (e) {
+      if (e.target.closest('button')) return;
+      y0 = e.clientY; dy = 0; t0 = Date.now();
+      sheet.classList.add('dragging');
+      try { head.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    });
+    head.addEventListener('pointermove', function (e) {
+      if (y0 === null) return;
+      dy = Math.max(0, e.clientY - y0);
+      panel.style.transform = 'translateY(' + dy + 'px)';
+    });
+    function end() {
+      if (y0 === null) return;
+      y0 = null;
+      sheet.classList.remove('dragging');
+      var fast = dy > 30 && dy / Math.max(1, Date.now() - t0) > 0.6;
+      if (dy > 110 || fast) {
+        panel.style.setProperty('--drag', dy + 'px');
+        panel.style.transform = '';
+        closeTips();
+      } else {
+        panel.style.transition = 'transform 0.2s ease-out';
+        panel.style.transform = '';
+        setTimeout(function () { panel.style.transition = ''; }, 220);
+      }
+    }
+    head.addEventListener('pointerup', end);
+    head.addEventListener('pointercancel', end);
+  }
+
+  // Which exercise "exercise tips" means when none is named.
+  function contextExercise() {
+    if (!$('confirm').hidden && $('c-exercise').value) return $('c-exercise').value;
+    var l = lastSet();
+    if (l) return l.exercise;
+    return prefs.lastTips || null;
   }
 
   // ---------------------------------------------------------------- commands
@@ -302,9 +374,16 @@
 
     if (r.intent === 'undo') return undoLast();
 
+    if (r.intent === 'history') {
+      var hName = r.exercise || contextExercise();
+      if (!$('confirm').hidden) closeConfirm();
+      return openHistory(hName);
+    }
+
     if (r.intent === 'tips') {
-      if (r.exercise) return openTips(r.exercise);
-      return toast('Which exercise? Try “tips for squat”');
+      var name = r.exercise || contextExercise();
+      if (name) return openTips(name);
+      return toast('Which exercise? Try “squat tips”');
     }
 
     if (!r.exercise && r.weightKg == null && r.reps == null) {
@@ -341,7 +420,7 @@
   // timers, and is always torn down (abort + detach) before a new one starts.
 
   var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  var IDLE_HINT = 'Tap and say “squat 60 kilos 8 reps”';
+  var IDLE_HINT = 'Tap and say “squat 60 kilos 8 reps” or “squat tips”';
   var START_TIMEOUT = 4000;   // no `start` event by then → give up, let the user retry
   var SILENCE_COMMIT = 1400;  // no new words for this long → finish and process
   var STOP_GRACE = 1200;      // after stop(), wait this long for `end`, then force it
@@ -380,7 +459,14 @@
   function describeParse(text) {
     var r = parse(text);
     if (r.intent === 'undo') return 'Undo last set';
-    if (r.intent === 'tips') return r.exercise ? 'Form tips: ' + r.exercise : 'Form tips: which exercise?';
+    if (r.intent === 'history') {
+      var histFor = r.exercise || contextExercise();
+      return 'History: ' + (histFor || 'last exercise');
+    }
+    if (r.intent === 'tips') {
+      var tipsFor = r.exercise || contextExercise();
+      return tipsFor ? 'Form tips: ' + tipsFor : 'Form tips: which exercise?';
+    }
     var ex = r.exercise;
     if (!ex) { var l = lastSet(); ex = l ? l.exercise + ' (last)' : null; }
     var parts = [ex || 'Exercise?'];
@@ -544,12 +630,49 @@
         '<button type="button" class="del" data-del="' + esc(s.id) + '" aria-label="Delete set">' + XICON + '</button></li>';
     }).join('');
     $('today-empty').hidden = sets.length > 0;
-    $('today-label').textContent = dayLabel(Date.now());
+    $('today-label').textContent = '· ' + dayLabel(Date.now());
+    renderWeek();
+  }
+
+  // ---------------------------------------------------------------- week strip
+
+  var weekdayFmt;
+  try { weekdayFmt = new Intl.DateTimeFormat('en-AU', { timeZone: TZ, weekday: 'short' }); }
+  catch (e) { weekdayFmt = new Intl.DateTimeFormat('en-AU', { weekday: 'short' }); }
+  var WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+  function renderWeek() {
+    var now = Date.now();
+    var dow = WEEKDAYS.indexOf(weekdayFmt.format(new Date(now)).slice(0, 3)); // 0 = Monday
+    if (dow < 0) dow = (new Date(now).getDay() + 6) % 7;
+    var trained = {};
+    state.sets.forEach(function (s) { trained[dayKey(s.ts)] = 1; });
+    var count = 0, html = '';
+    for (var i = 0; i < 7; i++) {
+      // Noon-anchored so daylight-saving shifts never skip or repeat a day.
+      var key = dayKey(now + (i - dow) * 864e5);
+      var done = !!trained[key];
+      if (done) count++;
+      var cls = 'wd' + (done ? ' done' : '') + (i === dow ? ' today' : '') + (i > dow ? ' future' : '');
+      html += '<span class="' + cls + '"><b>' + 'MTWTFSS'[i] + '</b><i></i></span>';
+    }
+    var label = count + (count === 1 ? ' training day' : ' training days') + ' this week';
+    document.querySelectorAll('.week').forEach(function (el) {
+      el.innerHTML = html;
+      el.setAttribute('aria-label', label);
+      el.title = label;
+    });
   }
 
   // ---------------------------------------------------------------- render: History
 
-  var historyExercise = null;
+  var historyExercise = null, historySuggestion = null;
+
+  function openHistory(name) {
+    if (name) historyExercise = name;
+    closeTips(true);
+    showTab('history');
+  }
 
   function renderHistory() {
     var sel = $('h-exercise');
@@ -595,6 +718,15 @@
       }
     }
     $('h-stats').innerHTML = statsHtml;
+
+    // Next session suggestion
+    var sug = sessions.length ? window.LiftProgress.suggestNext(name, sessions[sessions.length - 1].sets) : null;
+    historySuggestion = sug;
+    $('h-next').hidden = !sug;
+    if (sug) {
+      $('h-next-headline').textContent = sug.headline;
+      $('h-next-reason').textContent = sug.reason;
+    }
 
     // Chart
     var points = sessions.map(function (s) { var b = sessionBest(s, kind); return { t: s.ts, a: b.top, b: b.est }; });
@@ -790,9 +922,19 @@
     $('confirm-tips').addEventListener('click', function () { openTips($('c-exercise').value); });
 
     $('sheet-close').addEventListener('click', closeTips);
+    $('sheet-backdrop').addEventListener('click', closeTips);
+    $('tips-recall').addEventListener('click', function () { if (prefs.lastTips) openTips(prefs.lastTips); });
+    setupSheetDrag();
     $('sheet-log').addEventListener('click', function () {
       var name = sheetExercise;
-      closeTips();
+      closeTips(true);
+      // Card already open for this exercise: keep what you'd entered.
+      if (!$('confirm').hidden && $('c-exercise').value === name) {
+        showTab('log');
+        $('confirm').hidden = false;
+        $('confirm').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
       var prev = setsFor(name).sort(newestFirst)[0];
       openConfirm({ exercise: name, weightKg: prev ? prev.weightKg : null, reps: prev ? prev.reps : null, unit: prev ? prev.unit : null, sets: 1 });
     });
@@ -806,6 +948,11 @@
       if (tip) openTips(tip.dataset.tips);
     });
 
+    $('h-next-tips').addEventListener('click', function () { openTips(historyExercise); });
+    $('h-next-log').addEventListener('click', function () {
+      var s = historySuggestion;
+      openConfirm({ exercise: historyExercise, weightKg: s ? s.weightKg : null, reps: s ? s.repsLow : null, unit: s ? s.unit : null, sets: 1 });
+    });
     $('h-exercise').addEventListener('change', function () { historyExercise = this.value; renderHistory(); });
 
     document.querySelectorAll('[data-plan]').forEach(function (b) {
@@ -824,6 +971,7 @@
     document.addEventListener('visibilitychange', function () { if (!document.hidden) renderAll(); });
 
     setupVoice();
+    updateRecall();
     showTab('log');
     renderToday();
 

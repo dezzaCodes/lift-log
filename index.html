@@ -24,7 +24,7 @@
     <section id="view-log" class="view" data-view="log">
       <header class="top">
         <h1>Lift Log</h1>
-        <span id="today-label" class="muted"></span>
+        <div class="week" role="img"></div>
       </header>
 
       <div class="mic-zone">
@@ -32,7 +32,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Z"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
         <p id="voice-status" class="voice-status" role="status" aria-live="polite" hidden></p>
-        <p id="transcript" class="transcript" aria-live="polite">Tap and say “squat 60 kilos 8 reps”</p>
+        <p id="transcript" class="transcript" aria-live="polite">Tap and say “squat 60 kilos 8 reps” or “squat tips”</p>
         <p id="parse-preview" class="parse-preview" hidden></p>
 
         <form id="fallback" class="fallback" hidden autocomplete="off">
@@ -41,6 +41,11 @@
           <button type="submit" class="btn btn-accent">Go</button>
         </form>
         <p id="fallback-hint" class="hint" hidden>Voice works best in Safari.</p>
+
+        <button type="button" id="tips-recall" class="recall" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>
+          <span id="tips-recall-label">Review tips</span>
+        </button>
       </div>
 
       <form id="confirm" class="card confirm" hidden autocomplete="off">
@@ -74,7 +79,7 @@
       </form>
 
       <section class="today">
-        <h2 class="section-title">Today</h2>
+        <h2 class="section-title">Today <span id="today-label"></span></h2>
         <ul id="today-list" class="set-list"></ul>
         <p id="today-empty" class="empty">No sets yet today.</p>
       </section>
@@ -82,12 +87,21 @@
 
     <!-- HISTORY -->
     <section id="view-history" class="view" data-view="history" hidden>
-      <header class="top"><h1>History</h1></header>
+      <header class="top"><h1>History</h1><div class="week" role="img"></div></header>
       <label class="field field-wide picker">
         <span class="sr-only">Exercise</span>
         <select id="h-exercise"></select>
       </label>
 
+      <section id="h-next" class="card next" hidden>
+        <p class="eyebrow">Next session</p>
+        <p id="h-next-headline" class="next-headline"></p>
+        <p id="h-next-reason" class="next-reason"></p>
+        <div class="actions">
+          <button type="button" id="h-next-tips" class="btn btn-ghost">Form tips</button>
+          <button type="button" id="h-next-log" class="btn btn-accent">Log a set</button>
+        </div>
+      </section>
       <div class="stats" id="h-stats"></div>
       <div class="card chart-card">
         <div id="h-legend" class="legend"></div>
@@ -104,13 +118,13 @@
           <input id="import-file" type="file" accept="application/json,.json" hidden>
         </div>
         <button type="button" id="clear" class="link danger small">Clear all data</button>
-        <p class="muted small version">Lift Log v1.1</p>
+        <p class="muted small version">Lift Log v1.3</p>
       </section>
     </section>
 
     <!-- PLAN -->
     <section id="view-plan" class="view" data-view="plan" hidden>
-      <header class="top"><h1>Plan</h1></header>
+      <header class="top"><h1>Plan</h1><div class="week" role="img"></div></header>
       <div class="seg" role="radiogroup" aria-label="Plan">
         <button type="button" class="seg-btn" data-plan="ul4" role="radio">4-day Upper/Lower</button>
         <button type="button" class="seg-btn" data-plan="ppl6" role="radio">6-day Push/Pull/Legs</button>
@@ -135,11 +149,13 @@
     </button>
   </nav>
 
-  <!-- Tips sheet -->
+  <!-- Tips bottom sheet -->
   <div id="sheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheet-title">
-    <div class="sheet-inner">
-      <header class="sheet-head">
-        <div>
+    <div class="sheet-backdrop" id="sheet-backdrop"></div>
+    <div class="sheet-panel" id="sheet-panel">
+      <header class="sheet-head" id="sheet-drag">
+        <span class="sheet-handle" aria-hidden="true"></span>
+        <div class="sheet-titles">
           <p id="sheet-group" class="eyebrow"></p>
           <h2 id="sheet-title"></h2>
         </div>
@@ -158,6 +174,7 @@
 
   <script src="data/exercises.js"></script>
   <script src="parser.js"></script>
+  <script src="progress.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

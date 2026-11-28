@@ -1,11 +1,12 @@
 /* Lift Log service worker: caches the app shell so it works offline. */
-const CACHE = 'liftlog-shell-v2';
+const CACHE = 'liftlog-shell-v4';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
   './app.js',
   './parser.js',
+  './progress.js',
   './data/exercises.js',
   './manifest.webmanifest',
   './icons/icon.svg',
