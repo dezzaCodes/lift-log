@@ -401,3 +401,6 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   animation: rise 0.18s ease-out;
 }
 .toast .pr { color: #3d7a00; margin-left: 6px; }
+
+/* Restoring the screen after a voice page refresh: no entrance animations. */
+.no-anim *, .no-anim *::before, .no-anim *::after { animation: none !important; transition: none !important; }

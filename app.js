@@ -453,6 +453,20 @@
   var RESTART_GAP = 450;      // wait after the previous recognizer ended
   var DRAIN_WAIT = 4000;      // longest we'll wait for the previous recognizer to end
 
+  // iOS Safari 27 (iOS 18.7) allows ONE working dictation per page load: every
+  // later recognizer is deaf until the page reloads (seen in voice logs, even
+  // with no stop()/abort()). So on Apple touch devices, or once a deaf session
+  // has been seen, the app reloads itself after each recording and restores the
+  // screen, so the next tap gets a fresh page and a working mic.
+  var ONE_SHOT_KEY = 'liftlog.voiceOneShot';
+  var appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var refreshPending = false;
+  var needsFreshPage = false;  // a recognizer was used on this page
+  function oneShotMode() {
+    if (appleTouch) return true;
+    try { return localStorage.getItem(ONE_SHOT_KEY) === '1'; } catch (e) { return false; }
+  }
+
   var current = null;         // { r, n, ended, endedAt } — the newest recognizer
   var instanceCount = 0;
   var lastEndedAt = 0;
@@ -568,7 +582,9 @@
       voiceStatus('Listening… speak now', 'live');
       later('max', MAX_SESSION, function () { log('max session reached'); softFinish('max'); });
       later('deaf', DEAF_HINT, function () {
-        if (session && !finalText && !interimText) { log('nothing heard after ' + DEAF_HINT + 'ms'); lastError = 'deaf'; finish('deaf'); }
+        if (session && !finalText && !interimText) { log('nothing heard after ' + DEAF_HINT + 'ms'); lastError = 'deaf'; finish('deaf');
+          try { localStorage.setItem(ONE_SHOT_KEY, '1'); } catch (e) { /* ignore */ }
+          freshPage('deaf', 'Safari’s mic stopped hearing, so it was reset. Tap to try again.'); }
       });
     };
     r.onaudiostart = function () { log('onaudiostart' + tag); };
@@ -618,12 +634,22 @@
       entry.ended = true; entry.endedAt = Date.now(); lastEndedAt = entry.endedAt;
       log('onend' + tag);
       if (live()) finish('end');
+      if (oneShotMode()) freshPageSoon('recognizer ended');
     };
     log('created recognizer' + tag);
     return entry;
   }
 
   function startListening() {
+    if (refreshPending) { log('tap ignored: page refreshing'); return; }
+    if (needsFreshPage && oneShotMode()) {
+      // Couldn't refresh automatically (e.g. you were typing): do it now; tap again after.
+      log('page already used its dictation; refreshing before listening');
+      voiceStatus('Getting the mic ready…', 'live');
+      freshPage('tap after used page', 'Mic ready. Tap to speak.');
+      return;
+    }
+    needsFreshPage = true;
     clearTimers();
     finalText = ''; interimText = ''; lastError = ''; heardSpeech = false;
     session = ++sessionSeq;
@@ -710,6 +736,80 @@
       $('vlog-quick').hidden = false;
       $('vlog-reload').hidden = !(lastError === 'deaf' || lastError === 'no-speech' || lastError === 'aborted' || !lastError);
     }
+  }
+
+  // ---- fresh page after each recording (one-shot mode)
+  var RESTORE_KEY = 'liftlog.restore';
+
+  function freshPageSoon(why) {
+    if (refreshPending) return;
+    // Don't yank the page while you're typing into the log card; refresh on your next mic tap instead.
+    var el = document.activeElement;
+    if (el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) { log('typing; will refresh on next tap (' + why + ')'); return; }
+    setTimeout(function () {
+      var el2 = document.activeElement;
+      if (el2 && /^(INPUT|SELECT|TEXTAREA)$/.test(el2.tagName)) { log('typing; will refresh on next tap'); return; }
+      freshPage(why);
+    }, 150);
+  }
+
+  function freshPage(why, statusText) {
+    if (refreshPending) return;
+    refreshPending = true;
+    log('fresh page for next recording (' + why + ')');
+    snapshotUI(statusText);
+    location.reload();
+  }
+
+  function snapshotUI(statusText) {
+    var st = $('voice-status');
+    var snap = {
+      t: Date.now(), tab: currentTab, hist: historyExercise, y: window.scrollY,
+      confirm: $('confirm').hidden ? null : {
+        ex: $('c-exercise').value, w: $('c-weight').value, r: $('c-reps').value, s: $('c-sets').value,
+        unit: pending ? pending.unit : 'reps'
+      },
+      sheet: $('sheet').hidden || $('sheet').classList.contains('closing') ? null : { mode: sheetMode, ex: sheetExercise, scroll: $('sheet-body').scrollTop },
+      status: statusText ? { text: statusText, cls: 'voice-status done' } : (st.hidden ? null : { text: st.textContent, cls: st.className }),
+      words: $('transcript').textContent,
+      preview: $('parse-preview').hidden ? '' : $('parse-preview').textContent,
+      quick: !$('vlog-quick').hidden,
+      toast: $('toast').hidden ? null : $('toast').innerHTML
+    };
+    try { sessionStorage.setItem(RESTORE_KEY, JSON.stringify(snap)); } catch (e) { /* ignore */ }
+  }
+
+  function restoreUI() {
+    var snap;
+    try { snap = JSON.parse(sessionStorage.getItem(RESTORE_KEY)); sessionStorage.removeItem(RESTORE_KEY); } catch (e) { snap = null; }
+    if (!snap || Date.now() - snap.t > 20000) return false;
+    document.documentElement.classList.add('no-anim');
+    if (snap.hist) historyExercise = snap.hist;
+    showTab(snap.tab || 'log');
+    if (snap.confirm) {
+      openConfirm({
+        exercise: snap.confirm.ex,
+        weightKg: snap.confirm.w === '' ? null : parseFloat(snap.confirm.w),
+        reps: snap.confirm.r === '' ? null : parseFloat(snap.confirm.r),
+        sets: parseInt(snap.confirm.s, 10) || 1,
+        unit: snap.confirm.unit
+      });
+      if (snap.tab && snap.tab !== 'log') showTab(snap.tab);
+    }
+    if (snap.sheet) {
+      if (snap.sheet.mode === 'voicelog') openVoiceLog();
+      else if (snap.sheet.ex) openTips(snap.sheet.ex);
+      $('sheet-body').scrollTop = snap.sheet.scroll || 0;
+    }
+    if (snap.status) { var st = $('voice-status'); st.textContent = snap.status.text; st.className = snap.status.cls; st.hidden = false; }
+    if (snap.words) showWords(snap.words);
+    if (snap.preview) { $('parse-preview').textContent = snap.preview; $('parse-preview').hidden = false; }
+    if (snap.quick) $('vlog-quick').hidden = false;
+    if (snap.toast) toast(snap.toast, 1800);
+    window.scrollTo(0, snap.y || 0);
+    setTimeout(function () { document.documentElement.classList.remove('no-anim'); }, 400);
+    log('screen restored after fresh page');
+    return true;
   }
 
   // Show the log in the bottom sheet, with a Copy button.
@@ -1194,6 +1294,7 @@
     updateRecall();
     showTab('log');
     renderToday();
+    restoreUI();
 
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', function () {
