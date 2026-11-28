@@ -479,6 +479,18 @@
   // page refreshes), a trick that leaves the recording deaf is marked failed and
   // the next is tried later. If all fail, page refresh mode is used for good.
   var RESET_KEY = 'liftlog.voiceReset';
+  var EARLY_KEY = 'liftlog.voiceEarlyStopBreaks'; // learned: stopping early leaves the next recording deaf
+  (function migrateResetState() {
+    // v1.17: early stops used to overlap recognizers and get the working trick
+    // marked failed. Forget those verdicts once so the no-refresh mode returns.
+    try {
+      if (localStorage.getItem('liftlog.voiceResetV') !== '2') {
+        localStorage.removeItem('liftlog.voiceReset');
+        localStorage.removeItem('liftlog.voiceOneShot');
+        localStorage.setItem('liftlog.voiceResetV', '2');
+      }
+    } catch (e) { /* ignore */ }
+  })();
   var RESET_TRICKS = ['mic-warmup', 'tick', 'speak'];
   var heldStream = null;       // mic stream held open during a 'mic-warmup' recording
   var trickInUse = null;       // trick used for the current recording
@@ -693,7 +705,11 @@
       } else later('deaf', DEAF_HINT, function () {
         if (session && !finalText && !interimText) { log('nothing heard after ' + DEAF_HINT + 'ms'); lastError = 'deaf'; finish('deaf');
           try { localStorage.setItem(ONE_SHOT_KEY, '1'); } catch (e) { /* ignore */ }
-          if (trickInUse) {
+          if (entry.afterEarlyStop) {
+            // Deaf because the previous recording was cut short, not because the trick failed.
+            log('deaf after an early stop; from now on the page refreshes after early stops');
+            try { localStorage.setItem(EARLY_KEY, '1'); } catch (e) { /* ignore */ }
+          } else if (trickInUse) {
             // A long silence looks the same as a deaf mic, so only give up on a
             // trick that has worked before after two deaf recordings in a row.
             var st = resetState();
@@ -815,7 +831,16 @@
         timers.drain = setTimeout(whenReady, 100);
         return;
       }
-      if (prev && !prev.ended) log('previous recognizer still running after ' + DRAIN_WAIT + 'ms; starting anyway');
+      if (prev && !prev.ended) {
+        if (appleTouch) {
+          // Two recognizers at once breaks Safari's mic; take a fresh page instead.
+          log('previous recognizer still running after ' + DRAIN_WAIT + 'ms; fresh page instead of overlapping');
+          session = 0; clearTimers(); setListening(false);
+          freshPage('previous recognizer stuck', 'Mic ready. Tap to speak.');
+          return;
+        }
+        log('previous recognizer still running after ' + DRAIN_WAIT + 'ms; starting anyway');
+      }
       var gap = RESTART_GAP - (Date.now() - lastEndedAt);
       if (gap > 0) { log('gap ' + gap + 'ms'); timers.gap = setTimeout(function () { if (session === mySession) launch(); }, gap); }
       else launch();
@@ -833,6 +858,7 @@
         current = makeRecognizer();
         current.trick = trick;
         current.continuation = continuation;
+        current.afterEarlyStop = !!(prev && prev.stoppedEarly);
         current.r.start(); log('start() ok' + (trick ? ' (after ' + trick + ')' : '') + (continuation ? ' [continuing]' : ''));
       } catch (e) {
         log('start() threw ' + (e && e.name));
@@ -868,7 +894,21 @@
   // Tap while listening, a pause, or the time limit: use what we have now.
   // Deliberately does NOT call stop()/abort() (that breaks later sessions on iOS).
   function softFinish(reason) { finish(reason); }
-  function stopListening() { log('tap to finish'); userFinished = true; softFinish('tap'); }
+  function stopListening() {
+    log('tap to finish');
+    userFinished = true;
+    var r = current;
+    if (r && !r.ended) {
+      // End Safari's recognizer now (it delivers the words straight away) so
+      // nothing is left running to collide with the next recording.
+      r.stoppedEarly = true;
+      try { r.r.stop(); log('stop() on tap'); } catch (e) { log('stop() threw ' + (e && e.name)); }
+    }
+    softFinish('tap');
+    var learned = false;
+    try { learned = localStorage.getItem(EARLY_KEY) === '1'; } catch (e) { /* ignore */ }
+    if (appleTouch && learned) freshPageSoon('early stop');
+  }
 
   var ERROR_TEXT = {
     'no-speech': 'Didn’t hear anything. Tap the mic and try again.',
