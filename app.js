@@ -285,6 +285,7 @@
     sheetExercise = name;
     sheetMode = 'tips';
     $('sheet-log').textContent = 'Log a set';
+    $('sheet-share').hidden = true;
     $('sheet-group').textContent = t.group;
     $('sheet-title').textContent = name;
     var body = '';
@@ -455,16 +456,20 @@
   var timers = {};
 
   // ---- voice log (for diagnosing device-specific bugs)
-  var vlog = [];
+  var VLOG_KEY = 'liftlog.voicelog';
+  var vlog = (function () { try { return JSON.parse(localStorage.getItem(VLOG_KEY)) || []; } catch (e) { return []; } })();
+  vlog.push('--- app opened ' + new Date().toLocaleString('en-AU') + ' ---');
   var vlogT0 = Date.now();
   function log(msg) {
     var t = ((Date.now() - vlogT0) / 1000).toFixed(2);
     vlog.push(t + 's  ' + (session ? '#' + session + ' ' : '') + msg);
     if (vlog.length > 300) vlog.shift();
+    try { localStorage.setItem(VLOG_KEY, JSON.stringify(vlog)); } catch (e) { /* non-critical */ }
   }
   function voiceLogText() {
     var standalone = window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-    return ['Lift Log voice log', 'UA: ' + navigator.userAgent, 'Home-screen app: ' + standalone,
+    var ver = (document.querySelector('.version') || {}).textContent || '';
+    return ['Lift Log voice log (' + ver.split('·')[0].trim() + ')', 'UA: ' + navigator.userAgent, 'Home-screen app: ' + standalone,
       'API: ' + (window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'none'),
       ''].concat(vlog).join('\n');
   }
@@ -638,6 +643,7 @@
 
     setListening(true);
     voiceStatus('Starting mic…', 'live');
+    $('vlog-quick').hidden = true;
     showWords('', true);
     showPreview('');
     var mySession = session;
@@ -718,6 +724,7 @@
       handleCommand(text);
     } else {
       freshNext = true; // heard nothing: try a brand-new recognizer next time
+      $('vlog-quick').hidden = false;
       voiceStatus(ERROR_TEXT[lastError] || (lastError ? 'Voice error (' + lastError + '). Tap to try again.' : 'Didn’t hear anything. Tap the mic and try again.'), 'error');
       showWords(IDLE_HINT);
       showPreview('');
@@ -735,14 +742,26 @@
     $('sheet-title').textContent = 'Voice log';
     $('sheet-body').innerHTML = '<p class="note">If voice misbehaves, try it, then copy this and send it to whoever is fixing the app.</p><pre class="vlog">' + esc(voiceLogText()) + '</pre>';
     $('sheet-log').textContent = 'Copy log';
+    $('sheet-share').hidden = !navigator.share;
     sheet.hidden = false;
     $('sheet-body').scrollTop = 0;
     document.body.style.overflow = 'hidden';
   }
 
+  function shareVoiceLog() {
+    var text = voiceLogText();
+    if (navigator.share) {
+      navigator.share({ title: 'Lift Log voice log', text: text }).catch(function (err) {
+        if (!err || err.name !== 'AbortError') copyVoiceLog();
+      });
+    } else {
+      copyVoiceLog();
+    }
+  }
+
   function copyVoiceLog() {
     var text = voiceLogText();
-    var done = function () { toast('Voice log copied'); };
+    var done = function () { toast('Voice log copied. Paste it into your chat with Claude.', 3500); };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
     } else { fallbackCopy(text); done(); }
@@ -1154,6 +1173,9 @@
     });
 
     $('voice-log-open').addEventListener('click', openVoiceLog);
+    $('sheet-share').addEventListener('click', shareVoiceLog);
+    $('vlog-copy').addEventListener('click', copyVoiceLog);
+    $('vlog-share').addEventListener('click', shareVoiceLog);
     $('h-next-tips').addEventListener('click', function () { openTips(historyExercise); });
     $('h-next-log').addEventListener('click', function () {
       var s = historySuggestion;

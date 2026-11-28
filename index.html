@@ -42,6 +42,11 @@
         </form>
         <p id="fallback-hint" class="hint" hidden>Voice works best in Safari.</p>
 
+        <div id="vlog-quick" class="vlog-quick" hidden>
+          <button type="button" id="vlog-copy" class="btn btn-ghost">Copy voice log</button>
+          <button type="button" id="vlog-share" class="btn btn-ghost">Share voice log</button>
+        </div>
+
         <div id="signin-nudge" class="nudge" hidden>
           <button type="button" id="signin-nudge-go" class="nudge-go">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.1 9.1 4.5 4.5 0 0 0 7 18Z"/></svg>
@@ -146,7 +151,7 @@
           <input id="import-file" type="file" accept="application/json,.json" hidden>
         </div>
         <button type="button" id="clear" class="link danger small">Clear all data</button>
-        <p class="muted small version">Lift Log v1.5 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
+        <p class="muted small version">Lift Log v1.6 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
       </section>
     </section>
 
@@ -193,7 +198,10 @@
       </header>
       <div id="sheet-body" class="sheet-body"></div>
       <div class="sheet-foot">
-        <button type="button" id="sheet-log" class="btn btn-accent btn-block">Log a set</button>
+        <div class="sheet-actions">
+          <button type="button" id="sheet-share" class="btn btn-ghost" hidden>Share</button>
+          <button type="button" id="sheet-log" class="btn btn-accent btn-block">Log a set</button>
+        </div>
       </div>
     </div>
   </div>
