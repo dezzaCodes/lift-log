@@ -172,7 +172,11 @@
         "back squat",
         "barbell squat",
         "squad",
-        "squads"
+        "squads",
+        "scott",
+        "score",
+        "scored",
+        "squats"
       ]
     },
     {

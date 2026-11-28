@@ -455,6 +455,8 @@
   var PAUSE_INCOMPLETE = 3500;// incomplete command: wait this long for the rest
   var CONTINUE_WAIT = 4500;   // after Safari stops mid-command, listen again this long for more
   var MAX_CONTINUES = 4;      // segments stitched into one command at most
+  var TAP_GRACE = 700;        // after a tap to finish, wait this long for words still arriving
+  var TAP_GRACE_MAX = 1600;   // …but never longer than this
   var END_GRACE = 1500;       // after an error, wait this long for `end`
   var DEAF_HINT = 12000;      // started but nothing heard by then → say so (time to think)
   var MAX_SESSION = 30000;    // hard cap on one listening session
@@ -750,6 +752,8 @@
         else inter += res[0].transcript + ' ';
       }
       log('onresult' + tag + ' final="' + fin.trim() + '" interim="' + inter.trim() + '"');
+      // iOS sometimes repeats the final words as interim too ("Scott" / "Scott").
+      if (inter.trim() && fin.trim() && fin.trim().toLowerCase().slice(-inter.trim().length) === inter.trim().toLowerCase()) inter = '';
       entry.lastRaw = joined(fin, inter);
       if (!live()) return; // late result after we already processed the command
       if (entry.trick && (fin + inter).trim() && !entry.trickCredited) {
@@ -771,6 +775,7 @@
         voiceStatus('Hearing', 'live');
         showWords(text, true);
         showPreview(text);
+        if (userFinished) { voiceStatus('Working', 'live'); later('tapGrace', 450, finishTapGrace); return; }
         var complete = commandComplete(text);
         if (fin.trim() && !inter.trim()) {
           // Safari's final result for this segment. Complete → done; otherwise
@@ -832,6 +837,7 @@
 
   function startListening() {
     if (refreshPending) { log('tap ignored: page refreshing'); return; }
+    if (session && userFinished) { log('tap during wrap-up: finishing the last command first'); finishTapGrace(); }
     var trick = (appleTouch && needsFreshPage) ? nextTrick() : null;
     if (needsFreshPage && oneShotMode()) {
       // Couldn't refresh automatically (e.g. you were typing): do it now; tap again after.
@@ -960,16 +966,32 @@
   function softFinish(reason) { finish(reason); }
   function stopListening() {
     log('tap to finish');
+    if (userFinished && session) { finishTapGrace(); return; } // second tap: finish now
     userFinished = true;
     var r = current;
-    if (r && !r.ended) {
-      // Don't stop Safari (stop() deafens the next recording on iOS). Leave it
-      // listening; if you tap the mic again soon, the next recording takes it over.
-      r.adoptable = true;
-      r.textAtTap = r.lastRaw || '';
+    var hasWords = !!joined(finalText, interimText);
+    if (session && hasWords && r && !r.ended) {
+      // Safari's text lags your voice by ~0.5 s: wait briefly for the last words.
+      // The mic looks idle straight away, so a tap now starts the next recording.
+      setListening(false);
+      voiceStatus('Working', 'live');
+      clearTimeout(timers.soft); clearTimeout(timers.deaf);
+      later('tapGrace', TAP_GRACE, finishTapGrace);
+      later('tapHard', TAP_GRACE_MAX, finishTapGrace);
+      return;
     }
+    finishTapGrace();
+  }
+
+  // End the recording after a tap. Never stop() Safari (that deafens the next
+  // recording on iOS): leave it listening so the next tap can take it over.
+  function finishTapGrace() {
+    if (!session) return;
+    clearTimeout(timers.tapGrace); clearTimeout(timers.tapHard);
+    if (current && !current.ended) current.adoptable = true;
     softFinish('tap');
   }
+
 
 
   var ERROR_TEXT = {

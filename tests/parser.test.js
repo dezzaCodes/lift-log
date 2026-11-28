@@ -286,3 +286,33 @@ test('"for" still means reps prefix: "lateral raise 10 kg for 12"', () => {
 test('"go to the squat rack" style "to" is not a number', () => {
   check('tips to squat', { exercise: 'Squat', intent: 'tips' });
 });
+
+// ---- More real transcripts (v1.20 voice log) ---------------------------------
+
+test('"Score 4K 5 verbs" → Squat, 4 kg, 5 reps', () => {
+  check('Score 4K 5 verbs', { exercise: 'Squat', weightKg: 4, reps: 5 });
+});
+
+test('"Score 4K 5 apps" → Squat, 4 kg, 5 reps', () => {
+  check('Score 4K 5 apps', { exercise: 'Squat', weightKg: 4, reps: 5 });
+});
+
+test('"Scott 4K 5 reps" → Squat', () => {
+  check('Scott 4K 5 reps', { exercise: 'Squat', weightKg: 4, reps: 5 });
+});
+
+test('"Scored 4KG4 reps" → Squat, 4 kg, 4 reps', () => {
+  check('Scored 4KG4 reps', { exercise: 'Squat', weightKg: 4, reps: 4 });
+});
+
+test('"Squad 60 K5 wraps" → 60 kg, 5 reps', () => {
+  check('Squad 60 K5 wraps', { exercise: 'Squat', weightKg: 60, reps: 5 });
+});
+
+test('"Squat 4K fibre reps" → 4 kg, 5 reps', () => {
+  check('Squat 4K fibre reps', { exercise: 'Squat', weightKg: 4, reps: 5 });
+});
+
+test('"Shoulder press 30 KG\'s eight reps"', () => {
+  check("Shoulder press 30 KG's eight reps", { exercise: 'Overhead press', weightKg: 30, reps: 8 });
+});
