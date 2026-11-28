@@ -23,13 +23,17 @@
 [hidden] { display: none !important; }
 
 html, body { margin: 0; background: var(--bg); color: var(--text); }
+/* App shell: the page itself never scrolls (iOS home-screen apps mishandle
+   position:fixed on a scrolling page, so the nav bar drifted). Only #views
+   scrolls; the nav bar sits in the layout at the bottom. */
+html, body { height: 100%; overflow: hidden; }
+body { position: fixed; inset: 0; display: flex; flex-direction: column; }
 body {
   font: 16px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
-  min-height: 100dvh;
-  overscroll-behavior-y: none;
+  overscroll-behavior: none;
 }
 
 button, input, select { font: inherit; color: inherit; }
@@ -49,9 +53,12 @@ svg { display: block; }
 
 /* ---------- Layout ---------- */
 #views {
-  max-width: 560px; margin: 0 auto;
-  padding: calc(8px + var(--sat)) calc(16px + var(--sar)) calc(var(--tabs-h) + var(--sab) + 24px) calc(16px + var(--sal));
+  flex: 1 1 auto; min-height: 0; width: 100%;
+  overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
+  padding: calc(8px + var(--sat)) calc(16px + var(--sar)) 24px calc(16px + var(--sal));
 }
+#views > .view { max-width: 560px; margin: 0 auto; }
+.banner { flex: none; }
 .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 2px 8px; }
 
 /* Week strip (top right): Mon–Sun, filled = trained that day */
@@ -230,9 +237,11 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
   background: none; border: 0; padding: 8px 12px 8px 0; text-align: left; min-height: 52px; justify-content: center;
 }
-.set-item { flex-wrap: wrap; padding-right: 12px; }
+.set-item { flex-wrap: wrap; padding-right: 4px; }
+.set-item .del { align-self: center; }
+.set-item.asking .del { color: #ffb4b4; }
 .set-ex, .set-meta { display: block; max-width: 100%; }
-.set-confirm { flex-basis: 100%; display: flex; align-items: center; gap: 8px; padding: 2px 0 10px; }
+.set-confirm { flex-basis: 100%; display: flex; align-items: center; gap: 8px; padding: 2px 8px 10px 0; }
 .set-confirm span { flex: 1; color: var(--muted); font-size: 14px; }
 .set-confirm .btn { min-height: 40px; padding: 0 14px; font-size: 14px; }
 .btn-danger { background: #3a1f22; color: #ffb4b4; border: 1px solid #5a2a2f; }
@@ -354,7 +363,7 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 
 /* ---------- Tabs ---------- */
 .tabs {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  position: relative; flex: none; z-index: 20;
   display: flex; justify-content: space-around;
   padding: 6px calc(8px + var(--sar)) calc(6px + var(--sab)) calc(8px + var(--sal));
   background: rgba(13, 15, 20, 0.86); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);

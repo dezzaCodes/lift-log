@@ -194,7 +194,7 @@
     if (name === 'history') renderHistory();
     if (name === 'settings') renderAccount();
     if (name === 'plan') renderPlan();
-    window.scrollTo(0, 0);
+    $('views').scrollTop = 0;
   }
 
   // ---------------------------------------------------------------- exercise <select>s
@@ -1098,7 +1098,7 @@
   function snapshotUI(statusText) {
     var st = $('voice-status');
     var snap = {
-      t: Date.now(), tab: currentTab, hist: historyExercise, y: window.scrollY,
+      t: Date.now(), tab: currentTab, hist: historyExercise, y: $('views').scrollTop,
       confirm: $('confirm').hidden ? null : {
         ex: $('c-exercise').value, w: $('c-weight').value, r: $('c-reps').value, s: $('c-sets').value,
         unit: pending ? pending.unit : 'reps'
@@ -1138,7 +1138,7 @@
     if (snap.words) showWords(snap.words);
     if (snap.preview) { $('parse-preview').textContent = snap.preview; $('parse-preview').hidden = false; }
     if (snap.toast) toast(snap.toast, 1800);
-    window.scrollTo(0, snap.y || 0);
+    $('views').scrollTop = snap.y || 0;
     setTimeout(function () { document.documentElement.classList.remove('no-anim'); }, 400);
     log('screen restored after fresh page');
     return true;
@@ -1233,9 +1233,10 @@
       var time = new Date(s.ts).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
       var asking = s.id === confirmingDelete;
       return '<li class="set-item' + (asking ? ' asking' : '') + '">' +
-        '<button type="button" class="set-main" data-ask="' + esc(s.id) + '" aria-expanded="' + asking + '">' +
+        '<div class="set-main">' +
         '<span class="set-ex">' + esc(s.exercise) + '</span>' +
-        '<span class="set-meta"><b>' + esc(setText(s)) + '</b> · ' + esc(time) + '</span></button>' +
+        '<span class="set-meta"><b>' + esc(setText(s)) + '</b> · ' + esc(time) + '</span></div>' +
+        '<button type="button" class="del" data-ask="' + esc(s.id) + '" aria-expanded="' + asking + '" aria-label="Delete ' + esc(s.exercise) + ' ' + esc(setText(s)) + '">' + XICON + '</button>' +
         (asking ? '<div class="set-confirm"><span>Delete this set?</span>' +
           '<button type="button" class="btn btn-ghost" data-keep="1">Keep</button>' +
           '<button type="button" class="btn btn-danger" data-del="' + esc(s.id) + '">Delete</button></div>' : '') +
@@ -1683,6 +1684,16 @@
       });
     }
   }
+
+  // After the iOS keyboard closes, iOS can leave the (non-scrolling) page shifted.
+  // Snap it back so the layout and the nav bar line up with where you tap.
+  function resetViewportShift() {
+    setTimeout(function () { if (window.scrollY || window.scrollX) window.scrollTo(0, 0); }, 60);
+  }
+  document.addEventListener('focusout', function (e) {
+    if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) resetViewportShift();
+  });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', resetViewportShift);
 
   init();
 })();
