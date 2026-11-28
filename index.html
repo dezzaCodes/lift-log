@@ -152,7 +152,14 @@
           <input id="import-file" type="file" accept="application/json,.json" hidden>
         </div>
         <button type="button" id="clear" class="link danger small">Clear all data</button>
-        <p class="muted small version">Lift Log v1.9 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
+        <div class="voicemode">
+          <p class="voicemode-label">Voice mode on iPhone</p>
+          <div class="seg seg-small" role="radiogroup" aria-label="Voice mode">
+            <button type="button" class="seg-btn" data-voicemode="refresh" role="radio">Refresh after each</button>
+            <button type="button" class="seg-btn" data-voicemode="strict" role="radio">No refresh (test)</button>
+          </div>
+        </div>
+        <p class="muted small version">Lift Log v1.10 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
       </section>
     </section>
 
