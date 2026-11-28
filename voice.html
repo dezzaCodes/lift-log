@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Must match the app's colour scheme, or browsers paint the iframe opaque. -->
+<meta name="color-scheme" content="dark">
+<title>Lift Log mic</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: transparent !important; overflow: hidden; }
+  button {
+    display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 50%;
+    background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  button:focus { outline: none; }
+</style>
+</head>
+<body>
+<button id="b" type="button" aria-label="Start listening"></button>
+<script src="voice-frame.js"></script>
+</body>
+</html>

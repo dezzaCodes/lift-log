@@ -28,9 +28,11 @@
       </header>
 
       <div class="mic-zone">
+        <div id="mic-wrap" class="mic-wrap">
         <button id="mic" class="mic" type="button" aria-label="Start listening" aria-pressed="false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Z"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
+        </div>
         <p id="voice-status" class="voice-status" role="status" aria-live="polite" hidden></p>
         <p id="transcript" class="transcript" aria-live="polite">Tap and say “squat 60 kilos 8 reps” or “squat tips”</p>
         <p id="parse-preview" class="parse-preview" hidden></p>
@@ -63,34 +65,23 @@
         </button>
       </div>
 
-      <form id="confirm" class="card confirm" hidden autocomplete="off">
-        <div class="card-head">
-          <h2>Log set</h2>
-          <button type="button" id="confirm-tips" class="link">Form tips</button>
-        </div>
-        <label class="field field-wide">
-          <span>Exercise</span>
-          <select id="c-exercise"></select>
+      <form id="confirm" class="card confirm" hidden autocomplete="off" aria-label="Log set">
+        <select id="c-exercise" class="c-ex" aria-label="Exercise"></select>
+        <label class="c-num">
+          <input id="c-weight" type="number" inputmode="decimal" step="0.5" min="0" placeholder="0" aria-label="Weight in kg">
+          <span class="c-unit">kg</span>
         </label>
-        <div class="field-row">
-          <label class="field"><span>Weight (kg)</span>
-            <input id="c-weight" type="number" inputmode="decimal" step="0.5" min="0" placeholder="0">
-          </label>
-          <label class="field"><span id="c-reps-label">Reps</span>
-            <input id="c-reps" type="number" inputmode="numeric" step="1" min="1" placeholder="0">
-          </label>
-          <label class="field"><span>Sets</span>
-            <input id="c-sets" type="number" inputmode="numeric" step="1" min="1" max="20" value="1">
-          </label>
-        </div>
-        <div class="seg seg-small" role="radiogroup" aria-label="Unit">
-          <button type="button" class="seg-btn" data-unit="reps" role="radio">Reps</button>
-          <button type="button" class="seg-btn" data-unit="sec" role="radio">Seconds</button>
-        </div>
-        <div class="actions">
-          <button type="button" id="c-cancel" class="btn btn-ghost">Cancel</button>
-          <button type="submit" id="c-save" class="btn btn-accent">Save</button>
-        </div>
+        <label class="c-num c-num-reps">
+          <input id="c-reps" type="number" inputmode="numeric" step="1" min="1" placeholder="0" aria-label="Reps">
+          <span class="c-unit" id="c-reps-label">reps</span>
+        </label>
+        <input id="c-sets" type="hidden" value="1">
+        <button type="submit" id="c-save" class="c-btn c-save" aria-label="Save">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        </button>
+        <button type="button" id="c-cancel" class="c-btn c-cancel" aria-label="Cancel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
       </form>
 
       <section class="today">
@@ -152,14 +143,7 @@
           <input id="import-file" type="file" accept="application/json,.json" hidden>
         </div>
         <button type="button" id="clear" class="link danger small">Clear all data</button>
-        <div class="voicemode">
-          <p class="voicemode-label">Voice mode on iPhone</p>
-          <div class="seg seg-small" role="radiogroup" aria-label="Voice mode">
-            <button type="button" class="seg-btn" data-voicemode="refresh" role="radio">Refresh after each</button>
-            <button type="button" class="seg-btn" data-voicemode="strict" role="radio">No refresh (test)</button>
-          </div>
-        </div>
-        <p class="muted small version">Lift Log v1.10 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
+        <p class="muted small version">Lift Log v1.11 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
       </section>
     </section>
 

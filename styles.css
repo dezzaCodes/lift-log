@@ -71,6 +71,14 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 
 /* ---------- Mic ---------- */
 .mic-zone { display: flex; flex-direction: column; align-items: center; padding: 28px 0 8px; }
+.mic-wrap { position: relative; width: 168px; height: 168px; }
+.mic-frame {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 50%;
+  background: transparent; color-scheme: dark; pointer-events: none; z-index: 2;
+}
+.mic-frame.on { pointer-events: auto; }
+.mic-wrap.has-frame .mic-visual { pointer-events: none; }
+.mic-wrap:active .mic-visual { transform: scale(0.96); }
 .mic {
   position: relative;
   width: 168px; height: 168px; border-radius: 50%;
@@ -135,7 +143,37 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
   background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--radius); padding: 18px;
 }
-.confirm { margin-top: 18px; animation: rise 0.18s ease-out; }
+/* One-line log card: exercise · kg · reps · save · cancel */
+.confirm {
+  margin-top: 18px; animation: rise 0.18s ease-out;
+  display: flex; align-items: center; gap: 6px; padding: 8px;
+}
+.c-ex {
+  flex: 1; min-width: 0; height: 48px; padding: 0 26px 0 12px;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2);
+  font-size: 16px; font-weight: 600; outline: none; -webkit-appearance: none; appearance: none;
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 52%, calc(100% - 10px) 52%;
+  background-size: 5px 5px; background-repeat: no-repeat;
+}
+.c-num { position: relative; flex: none; }
+.c-num input {
+  width: 66px; height: 48px; padding: 0 30px 0 8px; text-align: right;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2);
+  font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; outline: none;
+  -webkit-appearance: none; appearance: none; -moz-appearance: textfield;
+}
+.c-num input::-webkit-outer-spin-button, .c-num input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.c-num-reps input { width: 76px; padding-right: 38px; }
+.c-num .c-unit { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--muted); pointer-events: none; }
+.c-ex:focus, .c-num input:focus { border-color: var(--accent); }
+.c-btn { flex: none; width: 44px; height: 48px; border-radius: 12px; border: 0; display: grid; place-items: center; }
+.c-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.c-save { background: var(--accent); color: var(--accent-ink); }
+.c-cancel { width: 36px; background: transparent; color: var(--muted); }
+.c-save:active { filter: brightness(0.9); }
+@media (max-width: 360px) { .c-num input { width: 58px; padding-right: 26px; } .c-num-reps input { width: 66px; padding-right: 34px; } }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 
@@ -276,8 +314,6 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .vlog-quick .btn { flex: 1; font-size: 14px; padding: 0 12px; }
 .sheet-actions { display: flex; gap: 10px; }
 .sheet-actions .btn-ghost { flex: 0 0 auto; }
-.voicemode { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
-.voicemode-label { margin: 0; font-size: 13px; color: var(--muted); font-weight: 600; }
 .backup .version { margin-top: 4px; opacity: 0.7; }
 
 .next { margin-bottom: 12px; border-color: rgba(184, 242, 92, 0.35); }

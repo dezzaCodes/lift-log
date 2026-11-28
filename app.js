@@ -225,7 +225,8 @@
     document.querySelectorAll('#confirm [data-unit]').forEach(function (b) {
       b.setAttribute('aria-checked', String(b.dataset.unit === unit));
     });
-    $('c-reps-label').textContent = unit === 'sec' ? 'Seconds' : 'Reps';
+    $('c-reps-label').textContent = unit === 'sec' ? 'sec' : 'reps';
+    $('c-reps').setAttribute('aria-label', unit === 'sec' ? 'Seconds' : 'Reps');
   }
 
   function openConfirm(p) {
@@ -462,9 +463,7 @@
   var appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   var refreshPending = false;
   var needsFreshPage = false;  // a recognizer was used on this page
-  function voiceMode() { return prefs.voiceMode === 'strict' ? 'strict' : 'refresh'; }
   function oneShotMode() {
-    if (voiceMode() === 'strict') return false;
     if (appleTouch) return true;
     try { return localStorage.getItem(ONE_SHOT_KEY) === '1'; } catch (e) { return false; }
   }
@@ -492,7 +491,7 @@
     var standalone = window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
     var ver = (document.querySelector('.version') || {}).textContent || '';
     return ['Lift Log voice log (' + ver.split('·')[0].trim() + ')', 'UA: ' + navigator.userAgent, 'Home-screen app: ' + standalone,
-      'Voice mode: ' + voiceMode(),
+      'Mic mode: ' + (framesActive ? 'iframe (one document per recording)' : 'page refresh'),
       'API: ' + (window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'none'),
       ''].concat(vlog).join('\n');
   }
@@ -560,9 +559,10 @@
 
   function setupVoice() {
     if (!Recognition) { log('no SpeechRecognition API'); showFallback(); return; }
+    if (framesUsable()) { setupFrames(); return; }
+    log('using page-refresh mic mode');
     $('mic').addEventListener('click', function () {
-      log('tap (' + (listening ? 'stop' : 'start') + ', ' + voiceMode() + ' mode)');
-      if (voiceMode() === 'strict') { if (strict.active) strictStop('tap'); else strictStart(); return; }
+      log('tap (' + (listening ? 'stop' : 'start') + ')');
       if (listening) stopListening(); else startListening();
     });
   }
@@ -742,125 +742,134 @@
     }
   }
 
-  // ---- strict sequential mode (experimental, no page refresh)
+  // ---- mic in iframes: one fresh document per recording, no app refresh
   //
-  // One recognizer at a time, and ONLY its `onend` releases it:
-  //   onresult    → capture interim/final words
-  //   onspeechend → stop(), so Safari delivers the final result
-  //   pause / tap → stop()
-  //   onerror     → record the error only
-  //   onend       → process the words, go idle; the next recording may start
-  // If Safari never fires `onend`, the mic stays blocked with a recoverable
-  // message (tap to retry stop, or Reload) instead of overlapping sessions.
-  var strict = { active: null, stopping: false, fin: '', inter: '', err: '', timers: {} };
-  function sLater(name, ms, fn) { clearTimeout(strict.timers[name]); strict.timers[name] = setTimeout(fn, ms); }
-  function sClear() { Object.keys(strict.timers).forEach(function (k) { clearTimeout(strict.timers[k]); }); strict.timers = {}; }
+  // Safari allows one working dictation per document. Each recording runs in a
+  // tiny invisible same-origin iframe (voice.html) laid over the mic button; the
+  // tap lands inside it, it records once and posts the words here, and we
+  // reload it in the background while the second iframe takes the next tap.
+  // If iframes go deaf too (the bug would then be tab-wide), fall back to
+  // refreshing the whole page after each recording.
+  var FRAME_FAIL_KEY = 'liftlog.voiceFramesFailed';
+  var frames = [];
+  var framesActive = false;
+  var activeFrame = null;
+  var frameDeafRun = 0;
 
-  function strictStart() {
-    if (strict.active) { log('strict: still waiting for onend; not starting another'); return; }
-    sClear();
-    strict.fin = ''; strict.inter = ''; strict.err = ''; strict.stopping = false;
-    var r;
-    try { r = new Recognition(); } catch (e) { log('strict: constructor threw ' + (e && e.name)); showFallback(); return; }
-    var n = ++instanceCount, tag = ' [s' + n + ']';
-    r.lang = 'en-AU'; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
-    strict.active = r;
-    var mine = function () { return strict.active === r; };
+  function framesUsable() {
+    if (!window.postMessage || location.protocol === 'file:') return false;
+    try { return localStorage.getItem(FRAME_FAIL_KEY) !== '1'; } catch (e) { return true; }
+  }
 
-    r.onstart = function () {
-      log('onstart' + tag);
-      if (!mine()) return;
-      clearTimeout(strict.timers.start);
-      voiceStatus('Listening… speak now', 'live');
-      sLater('deaf', DEAF_HINT, function () {
-        if (mine() && !strict.fin && !strict.inter) { log('strict: nothing heard after ' + DEAF_HINT + 'ms → stop()'); strict.err = strict.err || 'deaf'; strictStop('deaf'); }
-      });
-      sLater('max', MAX_SESSION, function () { if (mine()) { log('strict: max session → stop()'); strictStop('max'); } });
-    };
-    r.onaudiostart = function () { log('onaudiostart' + tag); };
-    r.onspeechstart = function () { log('onspeechstart' + tag); if (mine()) voiceStatus('Hearing you…', 'live'); };
-    r.onaudioend = function () { log('onaudioend' + tag); };
-    r.onresult = function (ev) {
-      var fin = '', inter = '';
-      for (var i = 0; i < ev.results.length; i++) {
-        var res = ev.results[i];
-        if (res.isFinal) fin += res[0].transcript + ' '; else inter += res[0].transcript + ' ';
-      }
-      log('onresult' + tag + ' final="' + fin.trim() + '" interim="' + inter.trim() + '"');
-      if (!mine()) return;
-      strict.fin = fin; strict.inter = inter;
-      var text = (fin + inter).trim();
-      if (text) {
-        clearTimeout(strict.timers.deaf);
-        showWords(text, true); showPreview(text);
-        sLater('pause', SOFT_COMMIT, function () { log('strict: pause → stop()'); strictStop('pause'); });
-      }
-    };
-    r.onspeechend = function () { log('onspeechend' + tag); if (mine()) strictStop('speechend'); };
-    r.onerror = function (ev) {
-      log('onerror' + tag + ' ' + (ev && ev.error) + (ev && ev.message ? ' (' + ev.message + ')' : ''));
-      if (!mine()) return;
-      strict.err = (ev && ev.error) || 'unknown';
-      if (strict.err === 'not-allowed' || strict.err === 'service-not-allowed') {
-        showFallback('Microphone access is blocked. Allow it in Settings › Safari › Microphone, or use the box above.');
-      }
-    };
-    r.onend = function () {
-      log('onend' + tag);
-      if (!mine()) return;
-      sClear();
-      strict.active = null; strict.stopping = false;
-      setListening(false);
-      var text = (strict.fin + ' ' + strict.inter).replace(/\s+/g, ' ').trim();
-      if (text) {
-        voiceStatus('Heard', 'done'); showWords('“' + text + '”'); showPreview('');
-        handleCommand(text);
-      } else {
-        var msg = strict.err === 'deaf' || strict.err === 'no-speech' || strict.err === 'aborted'
-          ? 'Didn’t hear anything. Tap to try again. (If this keeps happening, switch Voice mode back to “Refresh”.)'
-          : (ERROR_TEXT[strict.err] || (strict.err ? 'Voice error (' + strict.err + '). Tap to try again.' : 'Didn’t hear anything. Tap to try again.'));
-        voiceStatus(msg, 'error'); showWords(IDLE_HINT); showPreview('');
-        $('vlog-quick').hidden = false; $('vlog-reload').hidden = false;
-      }
-    };
-
-    setListening(true);
-    voiceStatus('Starting mic…', 'live');
-    $('vlog-quick').hidden = true;
-    showWords('', true); showPreview('');
-    sLater('start', START_TIMEOUT, function () {
-      if (mine()) { log('strict: no onstart after ' + START_TIMEOUT + 'ms'); strictStuck(); }
+  function setupFrames() {
+    framesActive = true;
+    var wrap = $('mic-wrap');
+    $('mic').classList.add('mic-visual');
+    $('mic').setAttribute('tabindex', '-1');
+    $('mic').setAttribute('aria-hidden', 'true');
+    ['a', 'b'].forEach(function (id) {
+      var el = document.createElement('iframe');
+      el.className = 'mic-frame';
+      el.title = 'Microphone';
+      el.setAttribute('allow', 'microphone');
+      el.src = 'voice.html#' + id;
+      wrap.appendChild(el);
+      frames.push({ id: id, el: el, state: 'loading' });
     });
-    try { r.start(); log('strict: start() ok' + tag); }
-    catch (e) {
-      log('strict: start() threw ' + (e && e.name));
-      strict.active = null; sClear(); setListening(false);
-      voiceStatus('Couldn’t start the mic (' + ((e && e.name) || 'error') + '). Tap to try again.', 'error');
-    }
+    window.addEventListener('message', onFrameMessage);
+    // Only reachable when no iframe is ready yet (they cover the button otherwise).
+    $('mic').addEventListener('click', function () {
+      if (!framesActive) return;
+      log('tap before a mic frame was ready');
+      voiceStatus('Getting the mic ready… tap again in a moment.', 'live');
+    });
+    log('using iframe mic mode');
+    // If neither frame reports ready (e.g. blocked), use the page-level mic instead.
+    setTimeout(function () {
+      if (!frames.some(function (f) { return f.state !== 'loading'; })) {
+        log('mic frames never became ready; falling back');
+        teardownFrames();
+        $('mic').addEventListener('click', function () { if (listening) stopListening(); else startListening(); });
+      }
+    }, 8000);
   }
 
-  function strictStop(why) {
-    var r = strict.active;
-    if (!r) return;
-    clearTimeout(strict.timers.pause); clearTimeout(strict.timers.deaf);
-    if (!strict.stopping) {
-      strict.stopping = true;
-      voiceStatus('Got it, working it out…', 'live');
-      try { r.stop(); log('strict: stop() (' + why + ')'); } catch (e) { log('strict: stop() threw ' + (e && e.name)); }
-    } else {
-      log('strict: stop() already sent; still waiting for onend (' + why + ')');
-    }
-    // Only onend may release the recognizer. If it never comes, say so; don't start another.
-    sLater('stuck', 4000, function () { if (strict.active === r) { log('strict: no onend 4s after stop()'); strictStuck(); } });
+  function teardownFrames() {
+    framesActive = false;
+    frames.forEach(function (f) { f.el.remove(); });
+    frames = []; activeFrame = null;
+    window.removeEventListener('message', onFrameMessage);
+    $('mic').classList.remove('mic-visual');
+    $('mic').removeAttribute('tabindex');
+    $('mic').removeAttribute('aria-hidden');
   }
 
-  function strictStuck() {
-    setListening(false);
-    voiceStatus('Safari’s mic is stuck. Tap the mic to try stopping it again, or Reload.', 'error');
-    $('vlog-quick').hidden = false; $('vlog-reload').hidden = false;
-    // Keep strict.active set: the next tap retries stop() instead of overlapping a new session.
-    listening = false;
-    strict.stopping = false;
+  // Exactly one ready frame takes taps; the other is the spare (or reloading).
+  function promoteFrame() {
+    if (activeFrame && (activeFrame.state === 'ready' || activeFrame.state === 'active')) return;
+    activeFrame = null;
+    for (var i = 0; i < frames.length; i++) if (frames[i].state === 'ready') { activeFrame = frames[i]; break; }
+    frames.forEach(function (f) { f.el.classList.toggle('on', f === activeFrame); });
+    $('mic-wrap').classList.toggle('has-frame', !!activeFrame);
+  }
+
+  function retireFrame(f) {
+    f.state = 'loading';
+    f.el.classList.remove('on');
+    if (activeFrame === f) activeFrame = null;
+    promoteFrame();
+    try { f.el.contentWindow.location.reload(); } catch (e) { f.el.src = 'voice.html#' + f.id; }
+  }
+
+  function onFrameMessage(ev) {
+    var m = ev.data;
+    if (ev.origin !== location.origin || !m || !m.liftVoice) return;
+    var f = null;
+    for (var i = 0; i < frames.length; i++) if (frames[i].id === m.frame) f = frames[i];
+    if (!f) return;
+    switch (m.type) {
+      case 'log': log('[' + f.id + '] ' + m.msg); break;
+      case 'ready': f.state = 'ready'; log('[' + f.id + '] ready'); promoteFrame(); break;
+      case 'starting':
+        f.state = 'active';
+        setListening(true);
+        voiceStatus('Starting mic…', 'live');
+        $('vlog-quick').hidden = true;
+        showWords('', true); showPreview('');
+        break;
+      case 'listening': voiceStatus('Listening… speak now', 'live'); break;
+      case 'speech': voiceStatus('Hearing you…', 'live'); break;
+      case 'words':
+        voiceStatus('Hearing you…', 'live');
+        showWords(m.text, true); showPreview(m.text);
+        break;
+      case 'stopping': voiceStatus('Got it, working it out…', 'live'); break;
+      case 'end':
+        log('[' + f.id + '] end: ' + m.reason + (m.error ? ' (' + m.error + ')' : '') + ' text="' + (m.text || '') + '"');
+        setListening(false);
+        retireFrame(f);
+        if (m.text) {
+          frameDeafRun = 0;
+          voiceStatus('Heard', 'done');
+          showWords('“' + m.text + '”'); showPreview('');
+          handleCommand(m.text);
+        } else {
+          var deafish = !m.error || m.error === 'deaf' || m.error === 'no-speech' || m.error === 'aborted';
+          if (deafish) frameDeafRun++;
+          showWords(IDLE_HINT); showPreview('');
+          if (frameDeafRun >= 2) {
+            // Fresh documents are deaf too, so the bug is tab-wide: switch to page refresh.
+            log('two deaf iframe recordings in a row; switching to page-refresh mic mode');
+            try { localStorage.setItem(FRAME_FAIL_KEY, '1'); } catch (e) { /* ignore */ }
+            freshPage('iframes deaf', 'Switched to a more reliable mic mode. Tap to try again.');
+            return;
+          }
+          voiceStatus(deafish ? 'Didn’t hear anything. Tap the mic and try again.' : (ERROR_TEXT[m.error] || 'Voice error (' + m.error + '). Tap to try again.'), 'error');
+          $('vlog-quick').hidden = false;
+          $('vlog-reload').hidden = true;
+        }
+        break;
+    }
   }
 
   // ---- fresh page after each recording (one-shot mode)
@@ -935,12 +944,6 @@
     setTimeout(function () { document.documentElement.classList.remove('no-anim'); }, 400);
     log('screen restored after fresh page');
     return true;
-  }
-
-  function renderVoiceMode() {
-    document.querySelectorAll('[data-voicemode]').forEach(function (b) {
-      b.setAttribute('aria-checked', String(b.dataset.voicemode === voiceMode()));
-    });
   }
 
   // Show the log in the bottom sheet, with a Copy button.
@@ -1349,12 +1352,11 @@
     $('c-cancel').addEventListener('click', closeConfirm);
     $('c-exercise').addEventListener('change', function () {
       var ex = EX_BY_NAME[this.value];
-      if (ex && ex.timed) setUnit('sec');
+      setUnit(ex && ex.timed ? 'sec' : 'reps');
     });
     document.querySelectorAll('#confirm [data-unit]').forEach(function (b) {
       b.addEventListener('click', function () { setUnit(b.dataset.unit); });
     });
-    $('confirm-tips').addEventListener('click', function () { openTips($('c-exercise').value); });
 
     $('sheet-close').addEventListener('click', closeTips);
     $('sheet-backdrop').addEventListener('click', closeTips);
@@ -1385,15 +1387,7 @@
     });
 
     $('voice-log-open').addEventListener('click', openVoiceLog);
-    document.querySelectorAll('[data-voicemode]').forEach(function (b) {
-      b.addEventListener('click', function () {
-        prefs.voiceMode = b.dataset.voicemode; savePrefs(prefs);
-        log('voice mode set to ' + voiceMode());
-        renderVoiceMode();
-        toast(voiceMode() === 'strict' ? 'Voice mode: no refresh (experimental)' : 'Voice mode: refresh after each recording');
-      });
-    });
-    renderVoiceMode();
+
     $('sheet-share').addEventListener('click', shareVoiceLog);
     $('vlog-copy').addEventListener('click', copyVoiceLog);
     $('vlog-reload').addEventListener('click', function () { log('reload pressed'); location.reload(); });

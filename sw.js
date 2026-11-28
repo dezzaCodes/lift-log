@@ -1,8 +1,10 @@
 /* Lift Log service worker: caches the app shell so it works offline. */
-const CACHE = 'liftlog-shell-v12';
+const CACHE = 'liftlog-shell-v14';
 const SHELL = [
   './',
   './index.html',
+  './voice.html',
+  './voice-frame.js',
   './config.js',
   './sync.js',
   './cloud.js',
@@ -42,7 +44,11 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     caches.open(CACHE).then(async (cache) => {
-      const key = req.mode === 'navigate' ? './index.html' : req;
+      // Only the app's own address maps to index.html. Other pages (e.g. the
+      // mic iframe, voice.html) are navigations too and must keep their own entry.
+      const path = new URL(req.url).pathname;
+      const isAppRoot = req.mode === 'navigate' && (path.endsWith('/') || path.endsWith('/index.html'));
+      const key = isAppRoot ? './index.html' : req;
       const cached = await cache.match(key, { ignoreSearch: true });
       const network = fetch(req)
         .then((res) => {
