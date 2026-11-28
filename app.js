@@ -334,9 +334,24 @@
   }
 
   // ---------------------------------------------------------------- voice
+  //
+  // iOS Safari's recognizer is flaky between sessions: it sometimes never fires
+  // `end` (or `start`), which used to leave the app stuck "listening" so the
+  // next tap did nothing. Every session is now owned by a token, has watchdog
+  // timers, and is always torn down (abort + detach) before a new one starts.
 
   var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  var rec = null, listening = false, finalText = '', interimText = '';
+  var IDLE_HINT = 'Tap and say “squat 60 kilos 8 reps”';
+  var START_TIMEOUT = 4000;   // no `start` event by then → give up, let the user retry
+  var SILENCE_COMMIT = 1400;  // no new words for this long → finish and process
+  var STOP_GRACE = 1200;      // after stop(), wait this long for `end`, then force it
+  var MAX_SESSION = 15000;    // hard cap on one listening session
+
+  var rec = null, listening = false, finalText = '', interimText = '', lastError = '';
+  var timers = {};
+
+  function clearTimers() { Object.keys(timers).forEach(function (k) { clearTimeout(timers[k]); }); timers = {}; }
+  function later(name, ms, fn) { clearTimeout(timers[name]); timers[name] = setTimeout(fn, ms); }
 
   function setListening(on) {
     listening = on;
@@ -346,63 +361,173 @@
     mic.setAttribute('aria-label', on ? 'Stop listening' : 'Start listening');
   }
 
+  // Status line above the words: what the mic is doing right now.
+  function voiceStatus(text, kind) {
+    var el = $('voice-status');
+    el.textContent = text || '';
+    el.className = 'voice-status' + (kind ? ' ' + kind : '');
+    el.hidden = !text;
+  }
+
+  // Live words as they are recognised.
+  function showWords(text, live) {
+    var t = $('transcript');
+    t.textContent = text;
+    t.classList.toggle('live', !!live);
+  }
+
+  // What the app understood so far, e.g. "Squat · 60 kg × 8".
+  function describeParse(text) {
+    var r = parse(text);
+    if (r.intent === 'undo') return 'Undo last set';
+    if (r.intent === 'tips') return r.exercise ? 'Form tips: ' + r.exercise : 'Form tips: which exercise?';
+    var ex = r.exercise;
+    if (!ex) { var l = lastSet(); ex = l ? l.exercise + ' (last)' : null; }
+    var parts = [ex || 'Exercise?'];
+    var unit = r.unit === 'sec' ? ' s' : ' reps';
+    if (r.weightKg != null) parts.push(r.weightKg > 0 ? fmtNum(r.weightKg) + ' kg' : 'bodyweight');
+    if (r.reps != null) parts.push(fmtNum(r.reps) + unit);
+    if (r.sets > 1) parts.push(r.sets + ' sets');
+    if (!r.exercise && r.weightKg == null && r.reps == null) return '';
+    return parts.join(' · ');
+  }
+  function showPreview(text) {
+    var d = text ? describeParse(text) : '';
+    $('parse-preview').textContent = d ? '→ ' + d : '';
+    $('parse-preview').hidden = !d;
+  }
+
   function showFallback(reason) {
     $('fallback').hidden = false;
     $('fallback-hint').hidden = false;
     if (reason) $('fallback-hint').textContent = reason;
-    $('transcript').textContent = 'Tap the box, then the keyboard mic, and speak.';
+    showWords('Tap the box, then the keyboard mic, and speak.');
   }
 
   function setupVoice() {
     if (!Recognition) { showFallback(); return; }
     $('mic').addEventListener('click', function () {
-      if (listening) { try { rec.stop(); } catch (e) { setListening(false); } return; }
-      startListening();
+      if (listening) stopListening(); else startListening();
     });
   }
 
+  function detach(r) {
+    if (!r) return;
+    r.onstart = r.onaudiostart = r.onspeechstart = r.onspeechend = r.onresult = r.onerror = r.onend = r.onnomatch = null;
+    try { r.abort(); } catch (e) { /* already dead */ }
+  }
+
   function startListening() {
-    finalText = ''; interimText = '';
-    rec = new Recognition();
-    rec.lang = 'en-AU';
-    rec.interimResults = true;
-    rec.continuous = false;
-    rec.maxAlternatives = 1;
+    // Always tear down any previous session first, even if it never ended.
+    var old = rec; rec = null; detach(old);
+    clearTimers();
+    finalText = ''; interimText = ''; lastError = '';
 
-    rec.onstart = function () {
-      setListening(true);
-      var t = $('transcript'); t.textContent = 'Listening…'; t.classList.add('live');
-    };
-    rec.onresult = function (ev) {
-      interimText = '';
-      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+    var r;
+    try { r = new Recognition(); }
+    catch (e) { voiceStatus('Voice isn’t available here. Use the box below.', 'error'); showFallback(); return; }
+    rec = r;
+    r.lang = 'en-AU';
+    r.interimResults = true;
+    r.continuous = false;
+    r.maxAlternatives = 1;
+
+    var mine = function (fn) { return function (ev) { if (rec === r) fn(ev); }; };
+
+    r.onstart = mine(function () {
+      clearTimeout(timers.start);
+      voiceStatus('Listening… speak now', 'live');
+      later('max', MAX_SESSION, stopListening);
+    });
+    r.onaudiostart = mine(function () { voiceStatus('Listening… speak now', 'live'); });
+    r.onspeechstart = mine(function () { voiceStatus('Hearing you…', 'live'); });
+    r.onresult = mine(function (ev) {
+      // Rebuild from the full results list: iOS sometimes resends earlier results.
+      var fin = '', inter = '';
+      for (var i = 0; i < ev.results.length; i++) {
         var res = ev.results[i];
-        if (res.isFinal) finalText += res[0].transcript + ' ';
-        else interimText += res[0].transcript;
+        if (res.isFinal) fin += res[0].transcript + ' ';
+        else inter += res[0].transcript + ' ';
       }
-      $('transcript').textContent = (finalText + interimText).trim() || 'Listening…';
-    };
-    rec.onerror = function (ev) {
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
-        showFallback('Microphone access is blocked. Allow it in Settings, or use the box above. Voice works best in Safari.');
-      } else if (ev.error === 'network') {
-        toast('Voice needs a connection. Use the keyboard mic instead.', 3200);
-        showFallback('Offline? Use the keyboard mic in the box above.');
-      } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
-        toast('Voice error: ' + esc(ev.error));
+      finalText = fin; interimText = inter;
+      var text = (fin + inter).trim();
+      if (text) {
+        voiceStatus('Hearing you…', 'live');
+        showWords(text, true);
+        showPreview(text);
+        // iOS often never marks a result final; commit after a short pause.
+        later('silence', SILENCE_COMMIT, stopListening);
       }
-    };
-    rec.onend = function () {
-      setListening(false);
-      var text = (finalText + ' ' + interimText).trim();
-      var t = $('transcript');
-      t.classList.remove('live');
-      if (text) { t.textContent = '“' + text + '”'; handleCommand(text); }
-      else t.textContent = 'Tap and say “squat 60 kilos 8 reps”';
-    };
+    });
+    r.onerror = mine(function (ev) {
+      lastError = ev.error || 'unknown';
+      if (lastError === 'not-allowed' || lastError === 'service-not-allowed') {
+        showFallback('Microphone access is blocked. Allow it in Settings › Safari › Microphone, or use the box above.');
+      } else if (lastError === 'network') {
+        showFallback('Voice needs a connection. Use the keyboard mic in the box above.');
+      }
+      // Some iOS versions fire `error` without `end`.
+      later('stop', STOP_GRACE, finish);
+    });
+    r.onend = mine(finish);
 
-    try { rec.start(); }
-    catch (e) { setListening(false); showFallback(); }
+    setListening(true);
+    voiceStatus('Starting mic…', 'live');
+    showWords('', true);
+    showPreview('');
+    later('start', START_TIMEOUT, function () {
+      if (rec !== r) return;
+      lastError = 'start-timeout';
+      finish();
+    });
+
+    try { r.start(); }
+    catch (e) {
+      lastError = (e && e.name) || 'start-failed';
+      finish();
+    }
+  }
+
+  function stopListening() {
+    var r = rec;
+    if (!r) { setListening(false); return; }
+    voiceStatus('Got it, working it out…', 'live');
+    clearTimeout(timers.silence);
+    try { r.stop(); } catch (e) { /* ignore */ }
+    // If `end` never arrives (the iOS bug), finish anyway.
+    later('stop', STOP_GRACE, finish);
+  }
+
+  var ERROR_TEXT = {
+    'no-speech': 'Didn’t hear anything. Tap the mic and try again.',
+    'audio-capture': 'Couldn’t use the microphone. Tap to try again.',
+    'not-allowed': 'Microphone access is blocked.',
+    'service-not-allowed': 'Microphone access is blocked.',
+    'network': 'Voice needs a connection.',
+    'start-timeout': 'The mic didn’t start. Tap to try again.',
+    'aborted': 'Stopped. Tap the mic to try again.'
+  };
+
+  // Idempotent: ends the current session, resets the UI and processes the words.
+  function finish() {
+    var r = rec;
+    if (!r) return;
+    rec = null;
+    clearTimers();
+    detach(r);
+    setListening(false);
+
+    var text = (finalText + ' ' + interimText).replace(/\s+/g, ' ').trim();
+    if (text) {
+      voiceStatus('Heard', 'done');
+      showWords('“' + text + '”');
+      showPreview('');
+      handleCommand(text);
+    } else {
+      voiceStatus(ERROR_TEXT[lastError] || (lastError ? 'Voice error (' + lastError + '). Tap to try again.' : 'Didn’t hear anything. Tap the mic and try again.'), 'error');
+      showWords(IDLE_HINT);
+      showPreview('');
+    }
   }
 
   // ---------------------------------------------------------------- render: Log
@@ -646,9 +771,12 @@
       var text = input.value;
       input.value = '';
       input.blur();
-      if (text.trim()) $('transcript').textContent = '“' + text.trim() + '”';
+      showPreview('');
+      if (text.trim()) showWords('“' + text.trim() + '”');
       handleCommand(text);
     });
+
+    $('fallback-input').addEventListener('input', function () { showPreview(this.value.trim()); });
 
     $('confirm').addEventListener('submit', function (e) { e.preventDefault(); saveConfirm(); });
     $('c-cancel').addEventListener('click', closeConfirm);
@@ -701,7 +829,16 @@
 
     if ('serviceWorker' in navigator && location.protocol !== 'file:') {
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('sw.js').catch(function () { /* offline support unavailable */ });
+        var hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.register('sw.js').then(function (reg) { reg.update(); }).catch(function () { /* offline support unavailable */ });
+        // A new version took over: reload once so the update shows straight away,
+        // unless you're mid-log (it'll apply on the next launch instead).
+        var reloaded = false;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (!hadController || reloaded || listening || !$('confirm').hidden) return;
+          reloaded = true;
+          location.reload();
+        });
       });
     }
   }
