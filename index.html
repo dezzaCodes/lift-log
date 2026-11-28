@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Lift Log</title>
+  <meta name="description" content="Log gym sets by voice, see form tips, and chart your progress.">
+  <meta name="theme-color" content="#0d0f14">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Lift Log">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="storage-banner" class="banner" hidden></div>
+
+  <main id="views">
+    <!-- LOG -->
+    <section id="view-log" class="view" data-view="log">
+      <header class="top">
+        <h1>Lift Log</h1>
+        <span id="today-label" class="muted"></span>
+      </header>
+
+      <div class="mic-zone">
+        <button id="mic" class="mic" type="button" aria-label="Start listening" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Z"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <p id="transcript" class="transcript" aria-live="polite">Tap and say “squat 60 kilos 8 reps”</p>
+
+        <form id="fallback" class="fallback" hidden autocomplete="off">
+          <input id="fallback-input" type="text" enterkeyhint="go" inputmode="text"
+                 placeholder="Tap the keyboard mic and speak" aria-label="Command">
+          <button type="submit" class="btn btn-accent">Go</button>
+        </form>
+        <p id="fallback-hint" class="hint" hidden>Voice works best in Safari.</p>
+      </div>
+
+      <form id="confirm" class="card confirm" hidden autocomplete="off">
+        <div class="card-head">
+          <h2>Log set</h2>
+          <button type="button" id="confirm-tips" class="link">Form tips</button>
+        </div>
+        <label class="field field-wide">
+          <span>Exercise</span>
+          <select id="c-exercise"></select>
+        </label>
+        <div class="field-row">
+          <label class="field"><span>Weight (kg)</span>
+            <input id="c-weight" type="number" inputmode="decimal" step="0.5" min="0" placeholder="0">
+          </label>
+          <label class="field"><span id="c-reps-label">Reps</span>
+            <input id="c-reps" type="number" inputmode="numeric" step="1" min="1" placeholder="0">
+          </label>
+          <label class="field"><span>Sets</span>
+            <input id="c-sets" type="number" inputmode="numeric" step="1" min="1" max="20" value="1">
+          </label>
+        </div>
+        <div class="seg seg-small" role="radiogroup" aria-label="Unit">
+          <button type="button" class="seg-btn" data-unit="reps" role="radio">Reps</button>
+          <button type="button" class="seg-btn" data-unit="sec" role="radio">Seconds</button>
+        </div>
+        <div class="actions">
+          <button type="button" id="c-cancel" class="btn btn-ghost">Cancel</button>
+          <button type="submit" id="c-save" class="btn btn-accent">Save</button>
+        </div>
+      </form>
+
+      <section class="today">
+        <h2 class="section-title">Today</h2>
+        <ul id="today-list" class="set-list"></ul>
+        <p id="today-empty" class="empty">No sets yet today.</p>
+      </section>
+    </section>
+
+    <!-- HISTORY -->
+    <section id="view-history" class="view" data-view="history" hidden>
+      <header class="top"><h1>History</h1></header>
+      <label class="field field-wide picker">
+        <span class="sr-only">Exercise</span>
+        <select id="h-exercise"></select>
+      </label>
+
+      <div class="stats" id="h-stats"></div>
+      <div class="card chart-card">
+        <div id="h-legend" class="legend"></div>
+        <div id="h-chart" class="chart"></div>
+      </div>
+      <div id="h-sessions"></div>
+
+      <section class="card backup">
+        <h2>Backup</h2>
+        <p class="muted small">Your data lives only on this phone, in this browser. Export a backup now and then.</p>
+        <div class="actions">
+          <button type="button" id="export" class="btn btn-ghost">Export</button>
+          <button type="button" id="import" class="btn btn-ghost">Import</button>
+          <input id="import-file" type="file" accept="application/json,.json" hidden>
+        </div>
+        <button type="button" id="clear" class="link danger small">Clear all data</button>
+      </section>
+    </section>
+
+    <!-- PLAN -->
+    <section id="view-plan" class="view" data-view="plan" hidden>
+      <header class="top"><h1>Plan</h1></header>
+      <div class="seg" role="radiogroup" aria-label="Plan">
+        <button type="button" class="seg-btn" data-plan="ul4" role="radio">4-day Upper/Lower</button>
+        <button type="button" class="seg-btn" data-plan="ppl6" role="radio">6-day Push/Pull/Legs</button>
+      </div>
+      <div id="plan-notes" class="plan-notes"></div>
+      <div id="plan-days"></div>
+    </section>
+  </main>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab" data-tab="log" role="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm-6-3a6 6 0 0 0 12 0M12 17v3"/></svg>
+      <span>Log</span>
+    </button>
+    <button type="button" class="tab" data-tab="history" role="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M6 15l4-5 3 3 5-7"/></svg>
+      <span>History</span>
+    </button>
+    <button type="button" class="tab" data-tab="plan" role="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>
+      <span>Plan</span>
+    </button>
+  </nav>
+
+  <!-- Tips sheet -->
+  <div id="sheet" class="sheet" hidden role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-inner">
+      <header class="sheet-head">
+        <div>
+          <p id="sheet-group" class="eyebrow"></p>
+          <h2 id="sheet-title"></h2>
+        </div>
+        <button type="button" id="sheet-close" class="icon-btn" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div id="sheet-body" class="sheet-body"></div>
+      <div class="sheet-foot">
+        <button type="button" id="sheet-log" class="btn btn-accent btn-block">Log a set</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="data/exercises.js"></script>
+  <script src="parser.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

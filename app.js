@@ -1,0 +1,710 @@
+/* Lift Log app: voice logging, confirm card, tips sheet, history chart, plans, backup. */
+(function () {
+  'use strict';
+
+  var DATA = window.LIFTLOG_DATA;
+  var parse = window.LiftParser.parse;
+  var STORE_KEY = 'liftlog.v1';
+  var PREFS_KEY = 'liftlog.prefs';
+  var TZ = 'Australia/Sydney';
+  var EX_BY_NAME = {};
+  DATA.exercises.forEach(function (e) { EX_BY_NAME[e.name] = e; });
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------------------------------------------------------------- storage
+
+  var state = { version: 1, sets: [] };
+  var storageOk = true;
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(STORE_KEY);
+      if (raw) {
+        var data = JSON.parse(raw);
+        if (data && Array.isArray(data.sets)) state = { version: 1, sets: data.sets.filter(validSet) };
+      }
+      // Probe that writes work (Private Browsing / storage disabled).
+      localStorage.setItem(STORE_KEY + '.probe', '1');
+      localStorage.removeItem(STORE_KEY + '.probe');
+    } catch (e) {
+      storageFailed();
+    }
+  }
+
+  function save() {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      return true;
+    } catch (e) {
+      storageFailed();
+      return false;
+    }
+  }
+
+  function storageFailed() {
+    if (!storageOk) return;
+    storageOk = false;
+    var b = $('storage-banner');
+    b.textContent = "Can't save to this browser's storage (it may be full, or Private Browsing is on). Sets you log now will be lost when you close the app.";
+    b.hidden = false;
+  }
+
+  function loadPrefs() {
+    try { return JSON.parse(localStorage.getItem(PREFS_KEY)) || {}; } catch (e) { return {}; }
+  }
+  function savePrefs(p) {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); } catch (e) { /* non-critical */ }
+  }
+
+  function validSet(s) {
+    return s && typeof s.id === 'string' && typeof s.exercise === 'string' &&
+      typeof s.ts === 'number' && isFinite(s.ts) &&
+      typeof s.reps === 'number' && isFinite(s.reps) &&
+      typeof s.weightKg === 'number' && isFinite(s.weightKg) &&
+      (s.unit === 'reps' || s.unit === 'sec');
+  }
+
+  function uuid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    var b = new Uint8Array(16);
+    (window.crypto || {}).getRandomValues ? crypto.getRandomValues(b) : b.forEach(function (_, i) { b[i] = Math.random() * 256; });
+    b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+    var h = Array.prototype.map.call(b, function (x) { return (x + 256).toString(16).slice(1); }).join('');
+    return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  }
+
+  // ---------------------------------------------------------------- dates
+
+  var dayKeyFmt, dayLabelFmt;
+  try {
+    dayKeyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+    dayLabelFmt = new Intl.DateTimeFormat('en-AU', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short' });
+  } catch (e) {
+    dayKeyFmt = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' });
+    dayLabelFmt = new Intl.DateTimeFormat('en-AU', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+  function dayKey(ts) {
+    var p = {};
+    dayKeyFmt.formatToParts(new Date(ts)).forEach(function (x) { p[x.type] = x.value; });
+    return p.year + '-' + p.month + '-' + p.day;
+  }
+  function dayLabel(ts) {
+    var p = {};
+    dayLabelFmt.formatToParts(new Date(ts)).forEach(function (x) { p[x.type] = x.value; });
+    return p.weekday + ' ' + p.day + ' ' + p.month; // "Sat 28 Nov"
+  }
+  function shortDate(ts) { return dayLabel(ts).replace(/^\S+ /, ''); } // "28 Nov"
+  function todayKey() { return dayKey(Date.now()); }
+
+  // ---------------------------------------------------------------- formatting
+
+  function fmtNum(n) { return (Math.round(n * 100) / 100).toString(); }
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+  }
+  function setText(s) { // "60 kg × 8", "BW × 10", "20 s", "10 kg · 20 s"
+    if (s.unit === 'sec') return (s.weightKg > 0 ? fmtNum(s.weightKg) + ' kg · ' : '') + fmtNum(s.reps) + ' s';
+    return (s.weightKg > 0 ? fmtNum(s.weightKg) + ' kg' : 'BW') + ' × ' + fmtNum(s.reps);
+  }
+  function chipText(s) { // compact: "60×8", "BW×10", "20s"
+    if (s.unit === 'sec') return (s.weightKg > 0 ? fmtNum(s.weightKg) + 'kg ' : '') + fmtNum(s.reps) + 's';
+    return (s.weightKg > 0 ? fmtNum(s.weightKg) : 'BW') + '×' + fmtNum(s.reps);
+  }
+  function e1rm(s) { return s.weightKg * (1 + s.reps / 30); }
+
+  // ---------------------------------------------------------------- queries
+
+  function setsFor(name) { return state.sets.filter(function (s) { return s.exercise === name; }); }
+  function newestFirst(a, b) { return b.ts - a.ts; }
+  function lastSet() { return state.sets.slice().sort(newestFirst)[0] || null; }
+
+  // How to measure an exercise: 'weight' (kg + e1RM), 'reps' (bodyweight) or 'sec' (timed).
+  function metricKind(name, sets) {
+    var ex = EX_BY_NAME[name];
+    if ((ex && ex.timed) || (sets.length && sets.every(function (s) { return s.unit === 'sec'; }))) return 'sec';
+    if (sets.length && sets.every(function (s) { return !(s.weightKg > 0); })) return 'reps';
+    return sets.length ? 'weight' : (ex && ex.timed ? 'sec' : 'weight');
+  }
+
+  function sessionsFor(name) {
+    var by = {};
+    setsFor(name).forEach(function (s) {
+      var k = dayKey(s.ts);
+      (by[k] = by[k] || { key: k, ts: s.ts, sets: [] }).sets.push(s);
+      if (s.ts < by[k].ts) by[k].ts = s.ts;
+    });
+    return Object.keys(by).sort().map(function (k) {
+      by[k].sets.sort(function (a, b) { return a.ts - b.ts; });
+      return by[k];
+    });
+  }
+
+  function sessionBest(session, kind) {
+    var top = 0, est = 0;
+    session.sets.forEach(function (s) {
+      if (kind === 'weight') { top = Math.max(top, s.weightKg); est = Math.max(est, e1rm(s)); }
+      else top = Math.max(top, s.reps);
+    });
+    return { top: top, est: est };
+  }
+
+  function isNewPR(name, set) {
+    var prev = setsFor(name);
+    if (!prev.length) return false;
+    var kind = metricKind(name, prev.concat([set]));
+    if (kind === 'weight') {
+      var maxW = 0, maxE = 0;
+      prev.forEach(function (s) { maxW = Math.max(maxW, s.weightKg); maxE = Math.max(maxE, e1rm(s)); });
+      return set.weightKg > maxW || e1rm(set) > maxE + 1e-9;
+    }
+    var maxR = 0;
+    prev.forEach(function (s) { if (s.unit === set.unit) maxR = Math.max(maxR, s.reps); });
+    return set.reps > maxR;
+  }
+
+  // ---------------------------------------------------------------- toast
+
+  var toastTimer;
+  function toast(html, ms) {
+    var t = $('toast');
+    t.innerHTML = html;
+    t.hidden = false;
+    t.style.animation = 'none'; void t.offsetWidth; t.style.animation = '';
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, ms || 2600);
+  }
+
+  // ---------------------------------------------------------------- tabs
+
+  var currentTab = 'log';
+  function showTab(name) {
+    currentTab = name;
+    document.querySelectorAll('.view').forEach(function (v) { v.hidden = v.dataset.view !== name; });
+    document.querySelectorAll('.tab').forEach(function (t) { t.setAttribute('aria-selected', String(t.dataset.tab === name)); });
+    if (name === 'history') renderHistory();
+    if (name === 'plan') renderPlan();
+    window.scrollTo(0, 0);
+  }
+
+  // ---------------------------------------------------------------- exercise <select>s
+
+  function fillExerciseSelect(sel, opts) {
+    var withData = {};
+    state.sets.forEach(function (s) { withData[s.exercise] = Math.max(withData[s.exercise] || 0, s.ts); });
+    var html = '';
+    if (opts && opts.grouped) {
+      var logged = Object.keys(withData).sort(function (a, b) { return withData[b] - withData[a]; });
+      var rest = DATA.exercises.map(function (e) { return e.name; }).filter(function (n) { return !withData[n]; });
+      if (logged.length) html += '<optgroup label="Logged">' + logged.map(opt).join('') + '</optgroup>';
+      html += '<optgroup label="' + (logged.length ? 'No data yet' : 'Exercises') + '">' + rest.map(opt).join('') + '</optgroup>';
+    } else {
+      html = DATA.exercises.map(function (e) { return opt(e.name); }).join('');
+      // Keep any unknown exercise names from imported data selectable.
+      Object.keys(withData).forEach(function (n) { if (!EX_BY_NAME[n]) html += opt(n); });
+    }
+    sel.innerHTML = html;
+    function opt(n) { return '<option value="' + esc(n) + '">' + esc(n) + '</option>'; }
+  }
+
+  // ---------------------------------------------------------------- confirm card
+
+  var pending = null;
+
+  function setUnit(unit) {
+    pending.unit = unit;
+    document.querySelectorAll('#confirm [data-unit]').forEach(function (b) {
+      b.setAttribute('aria-checked', String(b.dataset.unit === unit));
+    });
+    $('c-reps-label').textContent = unit === 'sec' ? 'Seconds' : 'Reps';
+  }
+
+  function openConfirm(p) {
+    pending = { unit: p.unit || 'reps' };
+    var sel = $('c-exercise');
+    fillExerciseSelect(sel);
+    sel.value = p.exercise || '';
+    if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+    $('c-weight').value = p.weightKg == null ? '' : fmtNum(p.weightKg);
+    $('c-reps').value = p.reps == null ? '' : fmtNum(p.reps);
+    $('c-sets').value = p.sets || 1;
+    var ex = EX_BY_NAME[sel.value];
+    setUnit(p.unit === 'sec' || (ex && ex.timed) ? 'sec' : 'reps');
+    showTab('log');
+    $('confirm').hidden = false;
+    $('confirm').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function closeConfirm() {
+    $('confirm').hidden = true;
+    pending = null;
+  }
+
+  function saveConfirm() {
+    var exercise = $('c-exercise').value;
+    var weight = parseFloat($('c-weight').value);
+    var reps = parseFloat($('c-reps').value);
+    var sets = Math.max(1, Math.min(20, parseInt($('c-sets').value, 10) || 1));
+    if (!exercise) return toast('Pick an exercise');
+    if (!(reps > 0)) { $('c-reps').focus(); return toast(pending.unit === 'sec' ? 'Add the seconds' : 'Add the reps'); }
+    if (!(weight >= 0)) weight = 0;
+    weight = Math.round(weight * 100) / 100;
+
+    var now = Date.now();
+    var first = { id: '', exercise: exercise, weightKg: weight, reps: reps, unit: pending.unit, ts: now };
+    var pr = isNewPR(exercise, first);
+    for (var i = 0; i < sets; i++) {
+      state.sets.push({ id: uuid(), exercise: exercise, weightKg: weight, reps: reps, unit: pending.unit, ts: now + i });
+    }
+    save();
+    closeConfirm();
+    toast('Saved: ' + esc(exercise) + ' ' + esc(setText(first)) + (sets > 1 ? ' (' + sets + ' sets)' : '') +
+      (pr ? ' <span class="pr">· New PR</span>' : ''));
+    renderAll();
+  }
+
+  // ---------------------------------------------------------------- tips sheet
+
+  var sheetExercise = null;
+
+  function openTips(name) {
+    var ex = EX_BY_NAME[name];
+    if (!ex) return toast('No tips for that exercise');
+    var t = DATA.tips[ex.tipsFrom || name];
+    sheetExercise = name;
+    $('sheet-group').textContent = t.group;
+    $('sheet-title').textContent = name;
+    var body = '';
+    if (ex.tipsFrom) body += '<p class="note">Uses the ' + esc(ex.tipsFrom) + ' form guide. See the rectus femoris version under Do.</p>';
+    body += block('setup', 'Setup', t.setup) + block('do', 'Do', t['do']) + block('avoid', 'Avoid', t.avoid) +
+      block('rules', 'Rules for every exercise', DATA.rules);
+    $('sheet-body').innerHTML = body;
+    $('sheet-body').scrollTop = 0;
+    $('sheet').hidden = false;
+    document.body.style.overflow = 'hidden';
+    function block(cls, title, items) {
+      return '<section class="tip-block ' + cls + '"><h3>' + title + '</h3><ul>' +
+        items.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></section>';
+    }
+  }
+
+  function closeTips() {
+    $('sheet').hidden = true;
+    document.body.style.overflow = '';
+  }
+
+  // ---------------------------------------------------------------- commands
+
+  function handleCommand(text) {
+    text = (text || '').trim();
+    if (!text) return;
+    var r = parse(text);
+
+    if (r.intent === 'undo') return undoLast();
+
+    if (r.intent === 'tips') {
+      if (r.exercise) return openTips(r.exercise);
+      return toast('Which exercise? Try “tips for squat”');
+    }
+
+    if (!r.exercise && r.weightKg == null && r.reps == null) {
+      return toast('Didn’t catch that. Try “squat 60 kilos 8 reps”', 3200);
+    }
+    if (!r.exercise) {
+      var last = lastSet();
+      if (last) {
+        r.exercise = last.exercise;
+        if (last.unit === 'sec' && r.unit !== 'sec') r.unit = 'sec';
+      }
+    }
+    openConfirm(r);
+  }
+
+  function undoLast() {
+    var last = lastSet();
+    if (!last) return toast('Nothing to undo');
+    deleteSet(last.id, true);
+    toast('Removed: ' + esc(last.exercise) + ' ' + esc(setText(last)));
+  }
+
+  function deleteSet(id, silent) {
+    var before = state.sets.length;
+    state.sets = state.sets.filter(function (s) { return s.id !== id; });
+    if (state.sets.length !== before) { save(); renderAll(); if (!silent) toast('Set deleted'); }
+  }
+
+  // ---------------------------------------------------------------- voice
+
+  var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var rec = null, listening = false, finalText = '', interimText = '';
+
+  function setListening(on) {
+    listening = on;
+    var mic = $('mic');
+    mic.classList.toggle('listening', on);
+    mic.setAttribute('aria-pressed', String(on));
+    mic.setAttribute('aria-label', on ? 'Stop listening' : 'Start listening');
+  }
+
+  function showFallback(reason) {
+    $('fallback').hidden = false;
+    $('fallback-hint').hidden = false;
+    if (reason) $('fallback-hint').textContent = reason;
+    $('transcript').textContent = 'Tap the box, then the keyboard mic, and speak.';
+  }
+
+  function setupVoice() {
+    if (!Recognition) { showFallback(); return; }
+    $('mic').addEventListener('click', function () {
+      if (listening) { try { rec.stop(); } catch (e) { setListening(false); } return; }
+      startListening();
+    });
+  }
+
+  function startListening() {
+    finalText = ''; interimText = '';
+    rec = new Recognition();
+    rec.lang = 'en-AU';
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = function () {
+      setListening(true);
+      var t = $('transcript'); t.textContent = 'Listening…'; t.classList.add('live');
+    };
+    rec.onresult = function (ev) {
+      interimText = '';
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        var res = ev.results[i];
+        if (res.isFinal) finalText += res[0].transcript + ' ';
+        else interimText += res[0].transcript;
+      }
+      $('transcript').textContent = (finalText + interimText).trim() || 'Listening…';
+    };
+    rec.onerror = function (ev) {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        showFallback('Microphone access is blocked. Allow it in Settings, or use the box above. Voice works best in Safari.');
+      } else if (ev.error === 'network') {
+        toast('Voice needs a connection. Use the keyboard mic instead.', 3200);
+        showFallback('Offline? Use the keyboard mic in the box above.');
+      } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+        toast('Voice error: ' + esc(ev.error));
+      }
+    };
+    rec.onend = function () {
+      setListening(false);
+      var text = (finalText + ' ' + interimText).trim();
+      var t = $('transcript');
+      t.classList.remove('live');
+      if (text) { t.textContent = '“' + text + '”'; handleCommand(text); }
+      else t.textContent = 'Tap and say “squat 60 kilos 8 reps”';
+    };
+
+    try { rec.start(); }
+    catch (e) { setListening(false); showFallback(); }
+  }
+
+  // ---------------------------------------------------------------- render: Log
+
+  var XICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+
+  function renderToday() {
+    var tk = todayKey();
+    var sets = state.sets.filter(function (s) { return dayKey(s.ts) === tk; }).sort(newestFirst);
+    $('today-list').innerHTML = sets.map(function (s) {
+      var time = new Date(s.ts).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+      return '<li class="set-item"><div class="set-main"><div class="set-ex">' + esc(s.exercise) + '</div>' +
+        '<div class="set-meta"><b>' + esc(setText(s)) + '</b> · ' + esc(time) + '</div></div>' +
+        '<button type="button" class="del" data-del="' + esc(s.id) + '" aria-label="Delete set">' + XICON + '</button></li>';
+    }).join('');
+    $('today-empty').hidden = sets.length > 0;
+    $('today-label').textContent = dayLabel(Date.now());
+  }
+
+  // ---------------------------------------------------------------- render: History
+
+  var historyExercise = null;
+
+  function renderHistory() {
+    var sel = $('h-exercise');
+    fillExerciseSelect(sel, { grouped: true });
+    if (!historyExercise) { var l = lastSet(); historyExercise = l ? l.exercise : DATA.exercises[0].name; }
+    sel.value = historyExercise;
+    if (sel.value !== historyExercise) { historyExercise = sel.options[0].value; sel.value = historyExercise; }
+
+    var name = historyExercise;
+    var all = setsFor(name);
+    var kind = metricKind(name, all);
+    var sessions = sessionsFor(name);
+    var unitLabel = kind === 'weight' ? 'kg' : kind === 'sec' ? 's' : 'reps';
+
+    // Stats
+    var statsHtml = '';
+    if (!sessions.length) {
+      statsHtml = stat('Personal best', '—', '') + stat('Last session', '—', '') + stat('4 weeks', '—', '');
+    } else {
+      var pb;
+      if (kind === 'weight') {
+        pb = all.reduce(function (a, s) { return (s.weightKg > a.weightKg || (s.weightKg === a.weightKg && s.reps > a.reps)) ? s : a; });
+        var bestE = all.reduce(function (m, s) { return Math.max(m, e1rm(s)); }, 0);
+        statsHtml += stat('Personal best', fmtNum(pb.weightKg) + ' kg', '× ' + fmtNum(pb.reps) + ' · e1RM ' + fmtNum(Math.round(bestE * 10) / 10));
+      } else {
+        pb = all.reduce(function (a, s) { return s.reps > a.reps ? s : a; });
+        statsHtml += stat('Personal best', fmtNum(pb.reps) + ' ' + unitLabel, shortDate(pb.ts));
+      }
+      var last = sessions[sessions.length - 1];
+      var lb = sessionBest(last, kind);
+      statsHtml += stat('Last session', fmtNum(lb.top) + ' ' + unitLabel, shortDate(last.ts) + ' · ' + last.sets.length + (last.sets.length === 1 ? ' set' : ' sets'));
+
+      var cutoff = Date.now() - 28 * 864e5;
+      var base = null;
+      for (var i = sessions.length - 1; i >= 0; i--) { if (sessions[i].ts <= cutoff) { base = sessions[i]; break; } }
+      if (!base) base = sessions.filter(function (s) { return s.ts > cutoff; })[0];
+      if (base && base !== last) {
+        var d = lb.top - sessionBest(base, kind).top;
+        var sign = d > 0 ? '+' : d < 0 ? '−' : '±';
+        statsHtml += stat('4 weeks', '<span class="' + (d > 0 ? 'up' : '') + '">' + sign + fmtNum(Math.abs(d)) + ' ' + unitLabel + '</span>', 'since ' + shortDate(base.ts));
+      } else {
+        statsHtml += stat('4 weeks', '—', 'needs 2 sessions');
+      }
+    }
+    $('h-stats').innerHTML = statsHtml;
+
+    // Chart
+    var points = sessions.map(function (s) { var b = sessionBest(s, kind); return { t: s.ts, a: b.top, b: b.est }; });
+    $('h-legend').innerHTML = kind === 'weight'
+      ? '<span><i style="background:var(--accent)"></i>Top weight (kg)</span><span><i style="background:#9aa2b3"></i>Est. 1RM (kg)</span>'
+      : '<span><i style="background:var(--accent)"></i>' + (kind === 'sec' ? 'Longest hold (s)' : 'Max reps') + '</span>';
+    $('h-chart').innerHTML = lineChart(points, kind === 'weight');
+
+    // Sessions
+    $('h-sessions').innerHTML = sessions.slice().reverse().map(function (s) {
+      return '<div class="session"><h3>' + esc(dayLabel(s.ts)) + '</h3><div class="chips">' +
+        s.sets.map(function (x) {
+          return '<span class="chip">' + esc(chipText(x)) +
+            '<button type="button" class="del" data-del="' + esc(x.id) + '" aria-label="Delete ' + esc(chipText(x)) + '">' + XICON + '</button></span>';
+        }).join('') + '</div></div>';
+    }).join('');
+
+    function stat(label, value, sub) {
+      return '<div class="stat"><div class="stat-label">' + label + '</div><div class="stat-value">' + value + '</div><div class="stat-sub">' + esc(sub) + '</div></div>';
+    }
+  }
+
+  // Small hand-rolled SVG line chart. points: [{t, a, b}]
+  function lineChart(points, twoLines) {
+    if (!points.length) return '<div class="chart-empty">No sets logged for this exercise yet.</div>';
+    var W = 340, H = 200, L = 36, R = 34, T = 14, B = 26;
+    var vals = [];
+    points.forEach(function (p) { vals.push(p.a); if (twoLines) vals.push(p.b); });
+    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+    if (hi === lo) { lo = Math.max(0, lo - 5); hi = hi + 5; }
+    var pad = (hi - lo) * 0.1; lo = Math.max(0, lo - pad); hi = hi + pad;
+    var step = niceStep((hi - lo) / 4);
+    lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+
+    var t0 = points[0].t, t1 = points[points.length - 1].t;
+    var x = function (t) { return points.length === 1 ? (L + (W - R)) / 2 : L + (t - t0) / (t1 - t0) * (W - L - R); };
+    var y = function (v) { return T + (1 - (v - lo) / (hi - lo)) * (H - T - B); };
+
+    var g = '';
+    for (var v = lo; v <= hi + 1e-9; v += step) {
+      g += '<line class="grid" x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '"/>';
+      g += '<text class="axis" x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + fmtNum(Math.round(v * 10) / 10) + '</text>';
+    }
+    g += '<text class="axis" x="' + L + '" y="' + (H - 6) + '">' + esc(shortDate(t0)) + '</text>';
+    if (points.length > 1) g += '<text class="axis" x="' + (W - R) + '" y="' + (H - 6) + '" text-anchor="end">' + esc(shortDate(t1)) + '</text>';
+
+    function path(key) {
+      return points.map(function (p, i) { return (i ? 'L' : 'M') + x(p.t).toFixed(1) + ' ' + y(p[key]).toFixed(1); }).join(' ');
+    }
+    var out = g;
+    if (twoLines) {
+      out += '<path class="line l2" d="' + path('b') + '"/>';
+      points.forEach(function (p) { out += '<circle class="dot2" r="3.5" cx="' + x(p.t) + '" cy="' + y(p.b) + '"/>'; });
+    }
+    out += '<path class="line l1" d="' + path('a') + '"/>';
+    points.forEach(function (p) { out += '<circle class="dot" r="4.5" cx="' + x(p.t) + '" cy="' + y(p.a) + '"/>'; });
+    var lp = points[points.length - 1];
+    out += '<text class="last" x="' + (x(lp.t) + 8) + '" y="' + (y(lp.a) + 4) + '">' + fmtNum(lp.a) + '</text>';
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Progress chart">' + out + '</svg>';
+  }
+  function niceStep(raw) {
+    if (!(raw > 0)) return 1;
+    var p = Math.pow(10, Math.floor(Math.log10(raw)));
+    var f = raw / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+  }
+
+  // ---------------------------------------------------------------- render: Plan
+
+  var prefs = {};
+  var TICK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  var CHEV = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+
+  function renderPlan() {
+    var key = prefs.plan === 'ppl6' ? 'ppl6' : 'ul4';
+    document.querySelectorAll('[data-plan]').forEach(function (b) { b.setAttribute('aria-checked', String(b.dataset.plan === key)); });
+    var plan = DATA.plans[key];
+    var tk = todayKey();
+    var doneToday = {};
+    state.sets.forEach(function (s) { if (dayKey(s.ts) === tk) doneToday[s.exercise] = 1; });
+
+    $('plan-notes').innerHTML = plan.notes.map(function (n) { return '<p>' + esc(n) + '</p>'; }).join('');
+    $('plan-days').innerHTML = plan.days.map(function (d) {
+      return '<section class="card day"><div class="day-head"><h2>' + esc(d.name) + '</h2>' + (d.time ? '<span>' + esc(d.time) + '</span>' : '') + '</div><ul>' +
+        d.exercises.map(function (x) {
+          var done = !!doneToday[x];
+          return '<li><button type="button" class="ex-row' + (done ? ' done' : '') + '" data-tips="' + esc(x) + '">' +
+            '<span class="tick" aria-label="' + (done ? 'Logged today' : 'Not logged today') + '">' + (done ? TICK : '') + '</span>' +
+            '<span class="name">' + esc(x) + '</span><span class="chev">' + CHEV + '</span></button></li>';
+        }).join('') + '</ul></section>';
+    }).join('');
+  }
+
+  function renderAll() {
+    renderToday();
+    if (currentTab === 'history') renderHistory();
+    if (currentTab === 'plan') renderPlan();
+  }
+
+  // ---------------------------------------------------------------- backup
+
+  function exportData() {
+    var json = JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), sets: state.sets }, null, 2);
+    var name = 'liftlog-backup-' + todayKey() + '.json';
+    var file;
+    try { file = new File([json], name, { type: 'application/json' }); } catch (e) { file = null; }
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: 'Lift Log backup' }).catch(function (err) {
+        if (err && err.name !== 'AbortError') download(json, name);
+      });
+    } else {
+      download(json, name);
+    }
+  }
+  function download(json, name) {
+    var url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+    var a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    toast('Backup downloaded');
+  }
+
+  function importFile(file) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var data = JSON.parse(reader.result);
+        var incoming = Array.isArray(data) ? data : data && data.sets;
+        if (!Array.isArray(incoming)) throw new Error('No sets found');
+        var have = {};
+        state.sets.forEach(function (s) { have[s.id] = 1; });
+        var added = 0, skipped = 0;
+        incoming.forEach(function (s) {
+          if (!validSet(s)) { skipped++; return; }
+          if (have[s.id]) return;
+          have[s.id] = 1;
+          state.sets.push({ id: s.id, exercise: s.exercise, weightKg: s.weightKg, reps: s.reps, unit: s.unit, ts: s.ts });
+          added++;
+        });
+        save();
+        renderAll();
+        toast('Imported ' + added + ' new ' + (added === 1 ? 'set' : 'sets') + (skipped ? ' (' + skipped + ' invalid skipped)' : ''));
+      } catch (e) {
+        toast('That file isn’t a Lift Log backup', 3200);
+      }
+    };
+    reader.onerror = function () { toast('Couldn’t read that file'); };
+    reader.readAsText(file);
+  }
+
+  function clearAll() {
+    if (!state.sets.length) return toast('Nothing to clear');
+    if (!confirm('Delete all ' + state.sets.length + ' sets from this phone? Export a backup first if you want to keep them.')) return;
+    state.sets = [];
+    save();
+    renderAll();
+    toast('All data cleared');
+  }
+
+  // ---------------------------------------------------------------- wiring
+
+  function init() {
+    load();
+    prefs = loadPrefs();
+
+    document.querySelectorAll('.tab').forEach(function (t) {
+      t.addEventListener('click', function () { showTab(t.dataset.tab); });
+    });
+
+    $('fallback').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var input = $('fallback-input');
+      var text = input.value;
+      input.value = '';
+      input.blur();
+      if (text.trim()) $('transcript').textContent = '“' + text.trim() + '”';
+      handleCommand(text);
+    });
+
+    $('confirm').addEventListener('submit', function (e) { e.preventDefault(); saveConfirm(); });
+    $('c-cancel').addEventListener('click', closeConfirm);
+    $('c-exercise').addEventListener('change', function () {
+      var ex = EX_BY_NAME[this.value];
+      if (ex && ex.timed) setUnit('sec');
+    });
+    document.querySelectorAll('#confirm [data-unit]').forEach(function (b) {
+      b.addEventListener('click', function () { setUnit(b.dataset.unit); });
+    });
+    $('confirm-tips').addEventListener('click', function () { openTips($('c-exercise').value); });
+
+    $('sheet-close').addEventListener('click', closeTips);
+    $('sheet-log').addEventListener('click', function () {
+      var name = sheetExercise;
+      closeTips();
+      var prev = setsFor(name).sort(newestFirst)[0];
+      openConfirm({ exercise: name, weightKg: prev ? prev.weightKg : null, reps: prev ? prev.reps : null, unit: prev ? prev.unit : null, sets: 1 });
+    });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('sheet').hidden) closeTips(); });
+
+    // Delegated delete buttons (Today list and History chips)
+    document.addEventListener('click', function (e) {
+      var del = e.target.closest('[data-del]');
+      if (del) { deleteSet(del.dataset.del); return; }
+      var tip = e.target.closest('[data-tips]');
+      if (tip) openTips(tip.dataset.tips);
+    });
+
+    $('h-exercise').addEventListener('change', function () { historyExercise = this.value; renderHistory(); });
+
+    document.querySelectorAll('[data-plan]').forEach(function (b) {
+      b.addEventListener('click', function () { prefs.plan = b.dataset.plan; savePrefs(prefs); renderPlan(); });
+    });
+
+    $('export').addEventListener('click', exportData);
+    $('import').addEventListener('click', function () { $('import-file').click(); });
+    $('import-file').addEventListener('change', function () {
+      if (this.files && this.files[0]) importFile(this.files[0]);
+      this.value = '';
+    });
+    $('clear').addEventListener('click', clearAll);
+
+    // Re-render when returning to the app (date may have rolled over).
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) renderAll(); });
+
+    setupVoice();
+    showTab('log');
+    renderToday();
+
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () { /* offline support unavailable */ });
+      });
+    }
+  }
+
+  init();
+})();
