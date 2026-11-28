@@ -1,8 +1,14 @@
 /* Lift Log service worker: caches the app shell so it works offline. */
-const CACHE = 'liftlog-shell-v4';
+const CACHE = 'liftlog-shell-v6';
 const SHELL = [
   './',
   './index.html',
+  './config.js',
+  './sync.js',
+  './cloud.js',
+  './vendor/firebase/firebase-app.js',
+  './vendor/firebase/firebase-auth.js',
+  './vendor/firebase/firebase-firestore.js',
   './styles.css',
   './app.js',
   './parser.js',

@@ -1,0 +1,20 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Each signed-in person can only read and write their own sets.
+    match /users/{uid}/sets/{setId} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['exercise', 'weightKg', 'reps', 'unit', 'ts'])
+        && request.resource.data.exercise is string && request.resource.data.exercise.size() <= 80
+        && request.resource.data.weightKg is number && request.resource.data.weightKg >= 0 && request.resource.data.weightKg <= 1000
+        && request.resource.data.reps is number && request.resource.data.reps > 0 && request.resource.data.reps <= 10000
+        && request.resource.data.unit in ['reps', 'sec']
+        && request.resource.data.ts is number;
+    }
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

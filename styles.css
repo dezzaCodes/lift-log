@@ -234,6 +234,38 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 .chip .del { width: 40px; }
 .backup { margin-top: 32px; }
 .backup p { margin: 6px 0 0; }
+.account { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.btn-google {
+  width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+  background: #fff; color: #1f1f1f; border: 0;
+}
+.btn-google svg { width: 20px; height: 20px; }
+.btn-google:active { filter: brightness(0.92); }
+.account-who { display: flex; align-items: center; gap: 12px; }
+.avatar {
+  width: 40px; height: 40px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  background: var(--accent); color: var(--accent-ink); font-weight: 800; font-size: 18px;
+}
+.account-text { flex: 1; min-width: 0; }
+.account-name { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.account-email { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.account-status { margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+.account-status:empty { display: none; }
+.account-status.synced { color: var(--text); }
+.account-status.error { color: #ffc2c2; }
+
+.nudge {
+  display: inline-flex; align-items: center; margin-top: 12px; max-width: 100%;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
+}
+.nudge-go {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 6px 0 12px;
+  background: none; border: 0; font-weight: 600; font-size: 14px; min-width: 0;
+}
+.nudge-go span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nudge-go svg { width: 20px; height: 20px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linejoin: round; }
+.nudge-x { width: 44px; height: 44px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; flex: none; }
+.nudge-x svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .backup .version { margin-top: 4px; opacity: 0.7; }
 
 .next { margin-bottom: 12px; border-color: rgba(184, 242, 92, 0.35); }
@@ -350,10 +382,9 @@ h2 { font-size: 18px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
 
 /* ---------- Toast ---------- */
 .toast {
-  position: fixed; left: 50%; z-index: 50;
+  position: fixed; left: 0; right: 0; z-index: 50;
   bottom: calc(var(--tabs-h) + var(--sab) + 16px);
-  transform: translateX(-50%);
-  max-width: calc(100% - 32px);
+  margin: 0 auto; width: fit-content; max-width: calc(100% - 32px); text-align: center;
   background: var(--text); color: var(--bg);
   padding: 12px 18px; border-radius: 14px; font-weight: 600; font-size: 15px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);

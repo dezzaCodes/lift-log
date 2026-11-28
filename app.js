@@ -14,7 +14,7 @@
 
   // ---------------------------------------------------------------- storage
 
-  var state = { version: 1, sets: [] };
+  var state = { version: 1, sets: [], deleted: {} };
   var storageOk = true;
 
   function load() {
@@ -22,7 +22,9 @@
       var raw = localStorage.getItem(STORE_KEY);
       if (raw) {
         var data = JSON.parse(raw);
-        if (data && Array.isArray(data.sets)) state = { version: 1, sets: data.sets.filter(validSet) };
+        if (data && Array.isArray(data.sets)) {
+          state = { version: 1, sets: data.sets.filter(validSet), deleted: (data.deleted && typeof data.deleted === 'object') ? data.deleted : {} };
+        }
       }
       // Probe that writes work (Private Browsing / storage disabled).
       localStorage.setItem(STORE_KEY + '.probe', '1');
@@ -32,7 +34,14 @@
     }
   }
 
+  // save(): every user change. Writes locally, then (signed in) to your account.
   function save() {
+    var ok = saveLocal();
+    if (window.LiftCloud) window.LiftCloud.pushDiff();
+    return ok;
+  }
+
+  function saveLocal() {
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify(state));
       return true;
@@ -182,7 +191,7 @@
     currentTab = name;
     document.querySelectorAll('.view').forEach(function (v) { v.hidden = v.dataset.view !== name; });
     document.querySelectorAll('.tab').forEach(function (t) { t.setAttribute('aria-selected', String(t.dataset.tab === name)); });
-    if (name === 'history') renderHistory();
+    if (name === 'history') { renderHistory(); renderAccount(); }
     if (name === 'plan') renderPlan();
     window.scrollTo(0, 0);
   }
@@ -409,6 +418,7 @@
   function deleteSet(id, silent) {
     var before = state.sets.length;
     state.sets = state.sets.filter(function (s) { return s.id !== id; });
+    if (state.sets.length !== before) state.deleted[id] = Date.now();
     if (state.sets.length !== before) { save(); renderAll(); if (!silent) toast('Set deleted'); }
   }
 
@@ -631,6 +641,7 @@
     }).join('');
     $('today-empty').hidden = sets.length > 0;
     $('today-label').textContent = '· ' + dayLabel(Date.now());
+    if (typeof renderAccount === 'function' && $('account')) renderAccount();
     renderWeek();
   }
 
@@ -864,6 +875,7 @@
           if (!validSet(s)) { skipped++; return; }
           if (have[s.id]) return;
           have[s.id] = 1;
+          delete state.deleted[s.id]; // an explicit restore wins over an old deletion
           state.sets.push({ id: s.id, exercise: s.exercise, weightKg: s.weightKg, reps: s.reps, unit: s.unit, ts: s.ts });
           added++;
         });
@@ -880,14 +892,77 @@
 
   function clearAll() {
     if (!state.sets.length) return toast('Nothing to clear');
-    if (!confirm('Delete all ' + state.sets.length + ' sets from this phone? Export a backup first if you want to keep them.')) return;
+    var synced = !!(cloud.user);
+    if (!confirm('Delete all ' + state.sets.length + ' sets from this phone' + (synced ? ' and from your account' : '') + '? Export a backup first if you want to keep them.')) return;
+    var now = Date.now();
+    state.sets.forEach(function (s) { state.deleted[s.id] = now; });
     state.sets = [];
     save();
     renderAll();
     toast('All data cleared');
   }
 
-  // ---------------------------------------------------------------- wiring
+  // ---------------------------------------------------------------- account (Firebase, see cloud.js)
+
+  var cloud = { state: 'starting', user: null };
+
+  // Bridge used by cloud.js (an ES module that loads after this script).
+  window.LiftApp = {
+    getState: function () { return state; },
+    // The account's sets are now the truth: replace ours (never calls save()).
+    applyCloud: function (sets, opts) {
+      var before = state.sets.map(function (s) { return s.id; }).sort().join('|');
+      state.sets = sets;
+      if (opts && opts.clearDeleted) state.deleted = {};
+      saveLocal();
+      if (sets.map(function (s) { return s.id; }).sort().join('|') !== before) renderAll();
+    },
+    onCloudStatus: function (st) {
+      cloud = st;
+      renderAccount();
+    }
+  };
+
+  function renderAccount() {
+    var st = cloud || {};
+    var card = $('account');
+    if (st.state === 'disabled') { card.hidden = true; $('signin-nudge').hidden = true; return; }
+    card.hidden = false;
+    var signedIn = !!st.user;
+    $('account-out').hidden = signedIn;
+    $('account-in').hidden = !signedIn;
+    var msg = '';
+    if (signedIn) {
+      $('account-name').textContent = st.user.name || st.user.email;
+      $('account-email').textContent = st.user.name ? st.user.email : '';
+      var av = $('account-avatar');
+      av.textContent = (st.user.name || st.user.email || '?').charAt(0).toUpperCase();
+      msg = {
+        syncing: 'Syncing…',
+        saving: 'Saving to your account…',
+        synced: 'All sets saved to your account',
+        offline: 'Offline. Sets are saved on this phone and will sync when you’re back online.',
+        error: st.message || 'Sync problem. Will retry.'
+      }[st.state] || '';
+    } else {
+      msg = st.message || (st.state === 'signingIn' ? 'Waiting for Google…' : st.state === 'starting' ? '' : '');
+    }
+    $('account-status').textContent = msg;
+    $('account-status').className = 'account-status ' + (st.state || '') + (st.message && !signedIn ? ' error' : '');
+    $('local-note').textContent = signedIn
+      ? 'Your sets are saved to your account and on this phone, so you can use Lift Log on any device.'
+      : 'Your data lives only on this phone, in this browser. Sign in, or export a backup now and then.';
+    // Gentle nudge on the Log tab once you've logged something while signed out.
+    var nudgeOff = prefs.signinNudgeDismissed;
+    $('signin-nudge').hidden = signedIn || nudgeOff || st.state === 'starting' || !state.sets.length;
+  }
+
+  function signIn() {
+    if (!window.LiftCloud) { toast('Sign-in is still loading. Try again in a moment.'); return; }
+    window.LiftCloud.signIn();
+  }
+
+    // ---------------------------------------------------------------- wiring
 
   function init() {
     load();
@@ -970,7 +1045,17 @@
     // Re-render when returning to the app (date may have rolled over).
     document.addEventListener('visibilitychange', function () { if (!document.hidden) renderAll(); });
 
+    $('account-signin').addEventListener('click', signIn);
+    $('signin-nudge-go').addEventListener('click', signIn);
+    $('signin-nudge-x').addEventListener('click', function () {
+      prefs.signinNudgeDismissed = true; savePrefs(prefs); renderAccount();
+    });
+    $('account-signout').addEventListener('click', function () {
+      if (confirm('Sign out? Your sets stay saved in your account, and this phone keeps its copy.')) window.LiftCloud.signOut();
+    });
+
     setupVoice();
+    renderAccount();
     updateRecall();
     showTab('log');
     renderToday();

@@ -43,8 +43,21 @@ Pounds are converted to kg. Number words ("twelve and a half", "sixty point five
 
 ## Your data
 
-Sets are stored in this browser's `localStorage` under `liftlog.v1`, on this phone only.
-Use **History → Backup → Export** now and then. Import merges a backup and skips duplicates.
+Sets are always saved on the phone (`localStorage`, key `liftlog.v1`), so the app works
+signed out and offline.
+
+**Sign in with Google** (History → Account & backup) to keep your sets in your account and
+use them on any device. It works like the rewards app: Firebase Authentication with Google,
+and each person's sets in Firestore at `users/{uid}/sets/{setId}`. The security rules in
+`firebase/firestore.rules` let only you read or write your own sets. Changes sync live
+between devices; sets logged offline are queued and upload when you're back online. Sets
+logged or deleted while signed out are merged in when you next sign in.
+
+Firebase project: `lift-log-dezza` (Firestore in `australia-southeast1`), free Spark plan.
+The Firebase web SDK is vendored in `vendor/firebase/` so the app has no CDN dependency.
+
+**Export / Import** (History → Account & backup) still work for a JSON backup file.
+Import merges a backup and skips duplicates.
 
 ## Development
 
@@ -56,11 +69,16 @@ styles.css            dark theme
 app.js                UI, storage, voice, chart, backup
 parser.js             parse(text) → {exercise, weightKg, reps, unit, sets, intent}
 progress.js           next-session weight/reps suggestion
+sync.js               reconcile phone ↔ account on sign-in
+cloud.js              Firebase sign-in + Firestore sync (ES module)
+config.js             Firebase web config (public by design)
+vendor/firebase/      Firebase JS SDK 13.4.0, served locally
+firebase/             Firestore rules (firebase deploy --only firestore)
 data/exercises.js     exercises + aliases, both training plans, full form guide
 sw.js                 service worker (offline app shell)
 manifest.webmanifest  PWA manifest
 icons/                app icons
-tests/                parser + progress unit tests
+tests/                parser, progress and sync unit tests
 ```
 
 Run the tests with `node --test`. Serve locally with `python3 -m http.server` and open

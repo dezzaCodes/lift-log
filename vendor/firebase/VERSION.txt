@@ -1,0 +1,1 @@
+Firebase JS SDK 13.4.0 from https://www.gstatic.com/firebasejs/13.4.0/ (imports rewritten to relative paths). Apache-2.0.
