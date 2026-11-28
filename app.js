@@ -191,7 +191,8 @@
     currentTab = name;
     document.querySelectorAll('.view').forEach(function (v) { v.hidden = v.dataset.view !== name; });
     document.querySelectorAll('.tab').forEach(function (t) { t.setAttribute('aria-selected', String(t.dataset.tab === name)); });
-    if (name === 'history') { renderHistory(); renderAccount(); }
+    if (name === 'history') renderHistory();
+    if (name === 'settings') renderAccount();
     if (name === 'plan') renderPlan();
     window.scrollTo(0, 0);
   }
@@ -269,6 +270,9 @@
     }
     save();
     closeConfirm();
+    // Offer that exercise's tips under the mic, unless it's already the one shown.
+    if (EX_BY_NAME[exercise] && prefs.lastTips !== exercise) { prefs.lastTips = exercise; savePrefs(prefs); }
+    updateRecall();
     toast('Saved: ' + esc(exercise) + ' ' + esc(setText(first)) + (sets > 1 ? ' (' + sets + ' sets)' : '') +
       (pr ? ' <span class="pr">· New PR</span>' : ''));
     renderAll();
@@ -334,7 +338,7 @@
     var name = prefs.lastTips;
     var btn = $('tips-recall');
     if (!name || !EX_BY_NAME[name] || !$('sheet').hidden) { btn.hidden = true; return; }
-    $('tips-recall-label').textContent = 'Review ' + name + ' tips';
+    $('tips-recall-label').textContent = name + ' tips';
     btn.hidden = false;
   }
 
@@ -447,10 +451,13 @@
   var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   var IDLE_HINT = 'Tap and say “squat 60 kilos 8 reps” or “squat tips”';
   var START_TIMEOUT = 4000;   // no `start` event by then → give up, let the user retry
-  var SOFT_COMMIT = 1800;     // no new words for this long → process now (engine keeps draining)
+  var SOFT_COMMIT = 1500;     // complete command + this much quiet → process it
+  var PAUSE_INCOMPLETE = 3500;// incomplete command: wait this long for the rest
+  var CONTINUE_WAIT = 4500;   // after Safari stops mid-command, listen again this long for more
+  var MAX_CONTINUES = 4;      // segments stitched into one command at most
   var END_GRACE = 1500;       // after an error, wait this long for `end`
-  var DEAF_HINT = 7000;       // started but nothing heard by then → say so
-  var MAX_SESSION = 15000;    // hard cap on one listening session
+  var DEAF_HINT = 12000;      // started but nothing heard by then → say so (time to think)
+  var MAX_SESSION = 30000;    // hard cap on one listening session
   var RESTART_GAP = 450;      // wait after the previous recognizer ended
   var DRAIN_WAIT = 4000;      // longest we'll wait for the previous recognizer to end
 
@@ -643,6 +650,23 @@
     });
   }
 
+  // Is this enough to act on? Tips/history/undo always; a log needs an exercise
+  // (said, or the last one) and reps/seconds.
+  function commandComplete(text) {
+    if (!text) return false;
+    var r = parse(text);
+    if (r.intent !== 'log') return true; // tips / history / undo
+    var ex = r.exercise || (lastSet() && lastSet().exercise);
+    return !!ex && r.reps != null;
+  }
+
+  // Words from earlier segments of the same command (Safari stopped mid-command
+  // and we started listening again).
+  var carry = '';
+  var segments = 0;
+  var userFinished = false;
+  function joined(a, b) { return (String(a || '') + ' ' + String(b || '')).replace(/\s+/g, ' ').trim(); }
+
   function makeRecognizer() {
     var entry = { r: new Recognition(), n: ++instanceCount, ended: false, endedAt: 0, session: session };
     var r = entry.r;
@@ -659,12 +683,24 @@
       log('onstart' + tag);
       if (!live()) return;
       clearTimeout(timers.start);
-      voiceStatus('Listening… speak now', 'live');
+      voiceStatus(entry.continuation ? 'Keep going…' : 'Listening… speak now', 'live');
       later('max', MAX_SESSION, function () { log('max session reached'); softFinish('max'); });
-      later('deaf', DEAF_HINT, function () {
+      if (entry.continuation) {
+        // Listening again after a mid-command pause: no more words → use what we have.
+        later('deaf', CONTINUE_WAIT, function () {
+          if (session && entry === current && !entry.heard) { log('no more words; finishing with what was said'); finish('done'); }
+        });
+      } else later('deaf', DEAF_HINT, function () {
         if (session && !finalText && !interimText) { log('nothing heard after ' + DEAF_HINT + 'ms'); lastError = 'deaf'; finish('deaf');
           try { localStorage.setItem(ONE_SHOT_KEY, '1'); } catch (e) { /* ignore */ }
-          if (trickInUse) trickResult(trickInUse, false);
+          if (trickInUse) {
+            // A long silence looks the same as a deaf mic, so only give up on a
+            // trick that has worked before after two deaf recordings in a row.
+            var st = resetState();
+            st.deafStreak = (st.deafStreak || 0) + 1; saveResetState(st);
+            if (st.works !== trickInUse || st.deafStreak >= 2) trickResult(trickInUse, false);
+            else log('one deaf recording with a known-good trick; keeping it for now');
+          }
           trickInUse = null; releaseHeldStream();
           freshPage('deaf', 'Safari’s mic stopped hearing, so it was reset. Tap to try again.'); }
       });
@@ -685,20 +721,27 @@
       }
       log('onresult' + tag + ' final="' + fin.trim() + '" interim="' + inter.trim() + '"');
       if (!live()) return; // late result after we already processed the command
-      if (entry.trick && (fin + inter).trim() && !entry.trickCredited) { entry.trickCredited = true; trickResult(entry.trick, true); }
-      finalText = fin; interimText = inter;
-      var text = (fin + inter).trim();
+      if (entry.trick && (fin + inter).trim() && !entry.trickCredited) {
+        entry.trickCredited = true; trickResult(entry.trick, true);
+        var st = resetState(); if (st.deafStreak) { st.deafStreak = 0; saveResetState(st); }
+      }
+      if ((fin + inter).trim()) entry.heard = true;
+      finalText = joined(carry, fin); interimText = inter;
+      var text = joined(finalText, inter);
       if (text) {
         clearTimeout(timers.deaf);
         voiceStatus('Hearing you…', 'live');
         showWords(text, true);
         showPreview(text);
+        var complete = commandComplete(text);
         if (fin.trim() && !inter.trim()) {
-          // Final result: done. (iOS usually fires `end` right after.)
-          later('soft', 250, function () { softFinish('final'); });
+          // Safari's final result for this segment. Complete → done; otherwise
+          // keep listening (handled when this segment ends).
+          if (complete) later('soft', 250, function () { softFinish('final'); });
+          else clearTimeout(timers.soft);
         } else {
-          // iOS may never mark it final; process after a pause, without stopping the engine.
-          later('soft', SOFT_COMMIT, function () { log('pause, processing'); softFinish('pause'); });
+          // Pause without a final result: quick if complete, patient if not.
+          later('soft', complete ? SOFT_COMMIT : PAUSE_INCOMPLETE, function () { log('pause, processing'); softFinish('pause'); });
         }
       }
     };
@@ -717,7 +760,13 @@
       entry.ended = true; entry.endedAt = Date.now(); lastEndedAt = entry.endedAt;
       log('onend' + tag);
       if (entry.trick) { releaseHeldStream(); }
-      if (live()) finish('end');
+      if (live()) {
+        var soFar = joined(finalText, interimText);
+        var canContinue = !userFinished && soFar && !commandComplete(soFar) && segments < MAX_CONTINUES &&
+          (!appleTouch || !!nextTrick());
+        if (canContinue) { continueListening(soFar); return; }
+        finish('end');
+      }
       if (oneShotMode()) freshPageSoon('recognizer ended');
     };
     log('created recognizer' + tag);
@@ -737,11 +786,11 @@
     needsFreshPage = true;
     clearTimers();
     finalText = ''; interimText = ''; lastError = ''; heardSpeech = false;
+    carry = ''; segments = 0; userFinished = false;
     session = ++sessionSeq;
     var mySession = session;
     setListening(true);
     voiceStatus('Starting mic…', 'live');
-    $('vlog-quick').hidden = true;
     showWords('', true);
     showPreview('');
     later('start', START_TIMEOUT + DRAIN_WAIT, function () {
@@ -749,6 +798,12 @@
       log('start timeout'); lastError = 'start-timeout'; finish('start-timeout');
     });
 
+    launchRecognizer(mySession, trick, false);
+  }
+
+  // Start a recognizer for this session: wait for the previous one to end, leave
+  // a short gap, run the audio-reset trick if needed, then start().
+  function launchRecognizer(mySession, trick, continuation) {
     // Let the previous recognizer finish on its own, then leave a short gap.
     var prev = current;
     var waited = 0;
@@ -777,7 +832,8 @@
       try {
         current = makeRecognizer();
         current.trick = trick;
-        current.r.start(); log('start() ok' + (trick ? ' (after ' + trick + ')' : ''));
+        current.continuation = continuation;
+        current.r.start(); log('start() ok' + (trick ? ' (after ' + trick + ')' : '') + (continuation ? ' [continuing]' : ''));
       } catch (e) {
         log('start() threw ' + (e && e.name));
         try {
@@ -792,10 +848,27 @@
     }
   }
 
+  // Safari stopped before the command was complete (you paused to think):
+  // keep what you said and listen again on a fresh recognizer.
+  function continueListening(soFar) {
+    segments++;
+    carry = soFar; finalText = soFar; interimText = '';
+    log('command incomplete ("' + soFar + '"); listening for more (segment ' + (segments + 1) + ')');
+    voiceStatus('Keep going…', 'live');
+    showWords(soFar, true); showPreview(soFar);
+    clearTimeout(timers.soft);
+    var trick = appleTouch ? nextTrick() : null;
+    var mySession = session;
+    later('start', START_TIMEOUT + DRAIN_WAIT, function () {
+      if (session === mySession) { log('continuation never started; finishing with what was said'); finish('done'); }
+    });
+    launchRecognizer(session, trick, true);
+  }
+
   // Tap while listening, a pause, or the time limit: use what we have now.
   // Deliberately does NOT call stop()/abort() (that breaks later sessions on iOS).
   function softFinish(reason) { finish(reason); }
-  function stopListening() { log('tap to finish'); softFinish('tap'); }
+  function stopListening() { log('tap to finish'); userFinished = true; softFinish('tap'); }
 
   var ERROR_TEXT = {
     'no-speech': 'Didn’t hear anything. Tap the mic and try again.',
@@ -804,7 +877,7 @@
     'service-not-allowed': 'Microphone access is blocked.',
     'network': 'Voice needs a connection.',
     'start-timeout': 'The mic didn’t start. Tap to try again.',
-    'deaf': 'Safari’s mic isn’t hearing anything. Tap Reload below (your sets are kept).',
+    'deaf': 'Safari’s mic isn’t hearing anything. Tap the mic to try again.',
     'aborted': 'Stopped. Tap the mic to try again.'
   };
 
@@ -826,8 +899,6 @@
       voiceStatus(ERROR_TEXT[lastError] || (lastError ? 'Voice error (' + lastError + '). Tap to try again.' : 'Didn’t hear anything. Tap the mic and try again.'), 'error');
       showWords(IDLE_HINT);
       showPreview('');
-      $('vlog-quick').hidden = false;
-      $('vlog-reload').hidden = !(lastError === 'deaf' || lastError === 'no-speech' || lastError === 'aborted' || !lastError);
     }
   }
 
@@ -926,7 +997,6 @@
         f.state = 'active';
         setListening(true);
         voiceStatus('Starting mic…', 'live');
-        $('vlog-quick').hidden = true;
         showWords('', true); showPreview('');
         break;
       case 'listening': voiceStatus('Listening… speak now', 'live'); break;
@@ -957,8 +1027,6 @@
             return;
           }
           voiceStatus(deafish ? 'Didn’t hear anything. Tap the mic and try again.' : (ERROR_TEXT[m.error] || 'Voice error (' + m.error + '). Tap to try again.'), 'error');
-          $('vlog-quick').hidden = false;
-          $('vlog-reload').hidden = true;
         }
         break;
     }
@@ -999,7 +1067,6 @@
       status: statusText ? { text: statusText, cls: 'voice-status done' } : (st.hidden ? null : { text: st.textContent, cls: st.className }),
       words: $('transcript').textContent,
       preview: $('parse-preview').hidden ? '' : $('parse-preview').textContent,
-      quick: !$('vlog-quick').hidden,
       toast: $('toast').hidden ? null : $('toast').innerHTML
     };
     try { sessionStorage.setItem(RESTORE_KEY, JSON.stringify(snap)); } catch (e) { /* ignore */ }
@@ -1030,7 +1097,6 @@
     if (snap.status) { var st = $('voice-status'); st.textContent = snap.status.text; st.className = snap.status.cls; st.hidden = false; }
     if (snap.words) showWords(snap.words);
     if (snap.preview) { $('parse-preview').textContent = snap.preview; $('parse-preview').hidden = false; }
-    if (snap.quick) $('vlog-quick').hidden = false;
     if (snap.toast) toast(snap.toast, 1800);
     window.scrollTo(0, snap.y || 0);
     setTimeout(function () { document.documentElement.classList.remove('no-anim'); }, 400);
@@ -1085,17 +1151,24 @@
 
   var XICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 
+  var confirmingDelete = null; // id of the Today set showing "Delete this set?"
   function renderToday() {
     var tk = todayKey();
     var sets = state.sets.filter(function (s) { return dayKey(s.ts) === tk; }).sort(newestFirst);
     $('today-list').innerHTML = sets.map(function (s) {
       var time = new Date(s.ts).toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
-      return '<li class="set-item"><div class="set-main"><div class="set-ex">' + esc(s.exercise) + '</div>' +
-        '<div class="set-meta"><b>' + esc(setText(s)) + '</b> · ' + esc(time) + '</div></div>' +
-        '<button type="button" class="del" data-del="' + esc(s.id) + '" aria-label="Delete set">' + XICON + '</button></li>';
+      var asking = s.id === confirmingDelete;
+      return '<li class="set-item' + (asking ? ' asking' : '') + '">' +
+        '<button type="button" class="set-main" data-ask="' + esc(s.id) + '" aria-expanded="' + asking + '">' +
+        '<span class="set-ex">' + esc(s.exercise) + '</span>' +
+        '<span class="set-meta"><b>' + esc(setText(s)) + '</b> · ' + esc(time) + '</span></button>' +
+        (asking ? '<div class="set-confirm"><span>Delete this set?</span>' +
+          '<button type="button" class="btn btn-ghost" data-keep="1">Keep</button>' +
+          '<button type="button" class="btn btn-danger" data-del="' + esc(s.id) + '">Delete</button></div>' : '') +
+        '</li>';
     }).join('');
     $('today-empty').hidden = sets.length > 0;
-    $('today-label').textContent = '· ' + dayLabel(Date.now());
+    $('today-label').textContent = '';
     if (typeof renderAccount === 'function' && $('account')) renderAccount();
     renderWeek();
   }
@@ -1205,8 +1278,7 @@
     $('h-sessions').innerHTML = sessions.slice().reverse().map(function (s) {
       return '<div class="session"><h3>' + esc(dayLabel(s.ts)) + '</h3><div class="chips">' +
         s.sets.map(function (x) {
-          return '<span class="chip">' + esc(chipText(x)) +
-            '<button type="button" class="del" data-del="' + esc(x.id) + '" aria-label="Delete ' + esc(chipText(x)) + '">' + XICON + '</button></span>';
+          return '<span class="chip">' + esc(setText(x)) + '</span>';
         }).join('') + '</div></div>';
     }).join('');
 
@@ -1473,7 +1545,10 @@
     // Delegated delete buttons (Today list and History chips)
     document.addEventListener('click', function (e) {
       var del = e.target.closest('[data-del]');
-      if (del) { deleteSet(del.dataset.del); return; }
+      if (del) { confirmingDelete = null; deleteSet(del.dataset.del); return; }
+      var ask = e.target.closest('[data-ask]');
+      if (ask) { confirmingDelete = confirmingDelete === ask.dataset.ask ? null : ask.dataset.ask; renderToday(); return; }
+      if (e.target.closest('[data-keep]')) { confirmingDelete = null; renderToday(); return; }
       var tip = e.target.closest('[data-tips]');
       if (tip) openTips(tip.dataset.tips);
     });
@@ -1481,9 +1556,6 @@
     $('voice-log-open').addEventListener('click', openVoiceLog);
 
     $('sheet-share').addEventListener('click', shareVoiceLog);
-    $('vlog-copy').addEventListener('click', copyVoiceLog);
-    $('vlog-reload').addEventListener('click', function () { log('reload pressed'); location.reload(); });
-    $('vlog-share').addEventListener('click', shareVoiceLog);
     $('h-next-tips').addEventListener('click', function () { openTips(historyExercise); });
     $('h-next-log').addEventListener('click', function () {
       var s = historySuggestion;

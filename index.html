@@ -44,11 +44,7 @@
         </form>
         <p id="fallback-hint" class="hint" hidden>Voice works best in Safari.</p>
 
-        <div id="vlog-quick" class="vlog-quick" hidden>
-          <button type="button" id="vlog-copy" class="btn btn-ghost">Copy voice log</button>
-          <button type="button" id="vlog-share" class="btn btn-ghost">Share voice log</button>
-          <button type="button" id="vlog-reload" class="btn btn-accent" hidden>Reload</button>
-        </div>
+
 
         <div id="signin-nudge" class="nudge" hidden>
           <button type="button" id="signin-nudge-go" class="nudge-go">
@@ -59,10 +55,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
           </button>
         </div>
-        <button type="button" id="tips-recall" class="recall" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>
-          <span id="tips-recall-label">Review tips</span>
-        </button>
+
       </div>
 
       <form id="confirm" class="card confirm" hidden autocomplete="off" aria-label="Log set">
@@ -85,7 +78,11 @@
       </form>
 
       <section class="today">
-        <h2 class="section-title">Today <span id="today-label"></span></h2>
+        <div class="today-head"><h2 class="section-title">Today <span id="today-label"></span></h2>
+        <button type="button" id="tips-recall" class="recall-link" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>
+          <span id="tips-recall-label">Tips</span>
+        </button></div>
         <ul id="today-list" class="set-list"></ul>
         <p id="today-empty" class="empty">No sets yet today.</p>
       </section>
@@ -115,6 +112,23 @@
       </div>
       <div id="h-sessions"></div>
 
+
+    </section>
+
+    <!-- PLAN -->
+    <section id="view-plan" class="view" data-view="plan" hidden>
+      <header class="top"><h1>Plan</h1><div class="week" role="img"></div></header>
+      <div class="seg" role="radiogroup" aria-label="Plan">
+        <button type="button" class="seg-btn" data-plan="ul4" role="radio">4-day Upper/Lower</button>
+        <button type="button" class="seg-btn" data-plan="ppl6" role="radio">6-day Push/Pull/Legs</button>
+      </div>
+      <div id="plan-notes" class="plan-notes"></div>
+      <div id="plan-days"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view" data-view="settings" hidden>
+      <header class="top"><h1>Settings</h1><div class="week" role="img"></div></header>
       <section class="card backup">
         <h2>Account &amp; backup</h2>
         <p id="local-note" class="muted small">Your data lives only on this phone, in this browser. Export a backup now and then.</p>
@@ -143,19 +157,8 @@
           <input id="import-file" type="file" accept="application/json,.json" hidden>
         </div>
         <button type="button" id="clear" class="link danger small">Clear all data</button>
-        <p class="muted small version">Lift Log v1.13 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
+        <p class="muted small version">Lift Log v1.15 · <button type="button" id="voice-log-open" class="link-inline">Voice log</button></p>
       </section>
-    </section>
-
-    <!-- PLAN -->
-    <section id="view-plan" class="view" data-view="plan" hidden>
-      <header class="top"><h1>Plan</h1><div class="week" role="img"></div></header>
-      <div class="seg" role="radiogroup" aria-label="Plan">
-        <button type="button" class="seg-btn" data-plan="ul4" role="radio">4-day Upper/Lower</button>
-        <button type="button" class="seg-btn" data-plan="ppl6" role="radio">6-day Push/Pull/Legs</button>
-      </div>
-      <div id="plan-notes" class="plan-notes"></div>
-      <div id="plan-days"></div>
     </section>
   </main>
 
@@ -171,6 +174,10 @@
     <button type="button" class="tab" data-tab="plan" role="tab">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>
       <span>Plan</span>
+    </button>
+    <button type="button" class="tab" data-tab="settings" role="tab">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+      <span>Settings</span>
     </button>
   </nav>
 
