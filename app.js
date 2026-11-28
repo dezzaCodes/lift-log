@@ -675,8 +675,22 @@
   // Words from earlier segments of the same command (Safari stopped mid-command
   // and we started listening again).
   var carry = '';
+  var sessionStartedAt = 0;
   var segments = 0;
   var userFinished = false;
+  // Drop the words said before a takeover from Safari's (cumulative) result.
+  function stripPrefix(full, prefix) {
+    full = String(full || '').trim(); prefix = String(prefix || '').trim();
+    if (!prefix) return full;
+    var norm = function (s) { return s.toLowerCase().replace(/[^a-z0-9]+/g, ''); };
+    if (norm(full).indexOf(norm(prefix)) === 0) {
+      // Walk words until the normalised prefix is consumed.
+      var words = full.split(/\s+/), need = norm(prefix).length, got = 0, i = 0;
+      while (i < words.length && got < need) { got += norm(words[i]).length; i++; }
+      return words.slice(i).join(' ');
+    }
+    return full.split(/\s+/).slice(prefix.split(/\s+/).length).join(' ');
+  }
   function joined(a, b) { return (String(a || '') + ' ' + String(b || '')).replace(/\s+/g, ' ').trim(); }
 
   function makeRecognizer() {
@@ -736,10 +750,18 @@
         else inter += res[0].transcript + ' ';
       }
       log('onresult' + tag + ' final="' + fin.trim() + '" interim="' + inter.trim() + '"');
+      entry.lastRaw = joined(fin, inter);
       if (!live()) return; // late result after we already processed the command
       if (entry.trick && (fin + inter).trim() && !entry.trickCredited) {
         entry.trickCredited = true; trickResult(entry.trick, true);
         var st = resetState(); if (st.deafStreak) { st.deafStreak = 0; saveResetState(st); }
+      }
+      if (entry.adoptPrefix != null) {
+        // This recognizer was taken over by a new recording: keep only what
+        // was said after the tap (Safari keeps the earlier words in its result).
+        var after = stripPrefix(joined(fin, inter), entry.adoptPrefix);
+        if (inter.trim()) { fin = ''; inter = after; } else { fin = after; inter = ''; }
+        if (!after) return;
       }
       if ((fin + inter).trim()) entry.heard = true;
       finalText = joined(carry, fin); interimText = inter;
@@ -775,7 +797,26 @@
     r.onend = function () {
       entry.ended = true; entry.endedAt = Date.now(); lastEndedAt = entry.endedAt;
       log('onend' + tag);
+      if (entry === current) clearTimeout(timers.errEnd); // it did end; cancel the "no end after error" fallback
       if (entry.trick) { releaseHeldStream(); }
+      if (live() && entry.adoptPrefix != null && !entry.heard) {
+        // Took over a recognizer that then ended before you spoke: start a fresh one
+        // (it ended naturally, so the audio-reset trick works).
+        log('taken-over recognizer ended before new words; starting a fresh one');
+        launchRecognizer(session, appleTouch ? nextTrick() : null, false);
+        if (oneShotMode()) freshPageSoon('recognizer ended');
+        return;
+      }
+      if (live() && !joined(finalText, interimText) && !userFinished &&
+          (lastError === '' || lastError === 'no-speech' || lastError === 'aborted') &&
+          Date.now() - sessionStartedAt < DEAF_HINT - 1500 && (!appleTouch || !!nextTrick())) {
+        // Safari stopped waiting before you started speaking: keep listening.
+        log('Safari stopped before you spoke; listening again');
+        lastError = '';
+        launchRecognizer(session, appleTouch ? nextTrick() : null, false);
+        if (oneShotMode()) freshPageSoon('recognizer ended');
+        return;
+      }
       if (live()) {
         var soFar = joined(finalText, interimText);
         var canContinue = !userFinished && soFar && !commandComplete(soFar) && segments < MAX_CONTINUES &&
@@ -804,7 +845,30 @@
     finalText = ''; interimText = ''; lastError = ''; heardSpeech = false;
     carry = ''; segments = 0; userFinished = false;
     session = ++sessionSeq;
+    sessionStartedAt = Date.now();
     var mySession = session;
+
+    // You tapped to finish early last time, so Safari is still listening on that
+    // recognizer. Take it over for this recording instead of starting another
+    // (stopping or overlapping recognizers is what deafens Safari's mic).
+    if (current && !current.ended && current.adoptable) {
+      var r0 = current;
+      r0.adoptable = false;
+      r0.session = mySession;
+      r0.adoptPrefix = r0.lastRaw || '';   // ignore everything heard before this tap
+      r0.heard = false;
+      r0.continuation = false;
+      log('taking over the recognizer that is still listening' + (r0.adoptPrefix ? ' (ignoring "' + r0.adoptPrefix + '")' : ''));
+      setListening(true);
+      voiceStatus('Listening', 'live');
+      showWords('', true);
+      showPreview('');
+      later('max', MAX_SESSION, function () { log('max session reached'); softFinish('max'); });
+      later('deaf', DEAF_HINT, function () {
+        if (session === mySession && !r0.heard) { log('nothing new heard on the taken-over recognizer'); lastError = 'no-speech'; finish('no-speech'); }
+      });
+      return;
+    }
     setListening(true);
     voiceStatus('Starting mic', 'live');
     showWords('', true);
@@ -899,16 +963,14 @@
     userFinished = true;
     var r = current;
     if (r && !r.ended) {
-      // End Safari's recognizer now (it delivers the words straight away) so
-      // nothing is left running to collide with the next recording.
-      r.stoppedEarly = true;
-      try { r.r.stop(); log('stop() on tap'); } catch (e) { log('stop() threw ' + (e && e.name)); }
+      // Don't stop Safari (stop() deafens the next recording on iOS). Leave it
+      // listening; if you tap the mic again soon, the next recording takes it over.
+      r.adoptable = true;
+      r.textAtTap = r.lastRaw || '';
     }
     softFinish('tap');
-    var learned = false;
-    try { learned = localStorage.getItem(EARLY_KEY) === '1'; } catch (e) { /* ignore */ }
-    if (appleTouch && learned) freshPageSoon('early stop');
   }
+
 
   var ERROR_TEXT = {
     'no-speech': 'Didn’t hear anything. Tap the mic and try again.',
