@@ -250,6 +250,7 @@
   }
 
   function saveConfirm() {
+    if (!pending) return; // already saved (double tap)
     var exercise = $('c-exercise').value;
     var weight = parseFloat($('c-weight').value);
     var reps = parseFloat($('c-reps').value);
@@ -275,12 +276,15 @@
   // ---------------------------------------------------------------- tips sheet
 
   var sheetExercise = null;
+  var sheetMode = 'tips';
 
   function openTips(name) {
     var ex = EX_BY_NAME[name];
     if (!ex) return toast('No tips for that exercise');
     var t = DATA.tips[ex.tipsFrom || name];
     sheetExercise = name;
+    sheetMode = 'tips';
+    $('sheet-log').textContent = 'Log a set';
     $('sheet-group').textContent = t.group;
     $('sheet-title').textContent = name;
     var body = '';
@@ -424,20 +428,46 @@
 
   // ---------------------------------------------------------------- voice
   //
-  // iOS Safari's recognizer is flaky between sessions: it sometimes never fires
-  // `end` (or `start`), which used to leave the app stuck "listening" so the
-  // next tap did nothing. Every session is now owned by a token, has watchdog
-  // timers, and is always torn down (abort + detach) before a new one starts.
+  // iOS Safari is fragile between recognition sessions. What we do:
+  //  * Keep ONE recognizer and reuse it. Creating a new one and aborting the old
+  //    one can leave iOS's microphone held by the dying instance, so the next
+  //    session "listens" but never gets audio.
+  //  * Never abort a session that ended normally.
+  //  * Watchdogs for missing start/end events; a session that had to be forced,
+  //    or heard nothing at all, gets a brand-new recognizer next time.
+  //  * Every event goes into a small log (History › Voice log) for debugging.
 
   var Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   var IDLE_HINT = 'Tap and say “squat 60 kilos 8 reps” or “squat tips”';
   var START_TIMEOUT = 4000;   // no `start` event by then → give up, let the user retry
-  var SILENCE_COMMIT = 1400;  // no new words for this long → finish and process
-  var STOP_GRACE = 1200;      // after stop(), wait this long for `end`, then force it
+  var SILENCE_COMMIT = 1500;  // no new words for this long → finish and process
+  var STOP_GRACE = 1500;      // after stop(), wait this long for `end`, then force it
+  var DEAF_HINT = 6000;       // started but nothing heard by then → say so
   var MAX_SESSION = 15000;    // hard cap on one listening session
 
-  var rec = null, listening = false, finalText = '', interimText = '', lastError = '';
+  var recognizer = null;      // the reused instance
+  var engineActive = false;   // start() called and `end` not yet seen
+  var freshNext = false;      // replace the recognizer before the next session
+  var lastAbortAt = 0;        // iOS can hold the mic briefly after abort()
+  var MIC_RELEASE = 1000;
+  var session = 0;            // current session number (0 = idle)
+  var listening = false, finalText = '', interimText = '', lastError = '', heardAudio = false;
   var timers = {};
+
+  // ---- voice log (for diagnosing device-specific bugs)
+  var vlog = [];
+  var vlogT0 = Date.now();
+  function log(msg) {
+    var t = ((Date.now() - vlogT0) / 1000).toFixed(2);
+    vlog.push(t + 's  ' + (session ? '#' + session + ' ' : '') + msg);
+    if (vlog.length > 300) vlog.shift();
+  }
+  function voiceLogText() {
+    var standalone = window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+    return ['Lift Log voice log', 'UA: ' + navigator.userAgent, 'Home-screen app: ' + standalone,
+      'API: ' + (window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'none'),
+      ''].concat(vlog).join('\n');
+  }
 
   function clearTimers() { Object.keys(timers).forEach(function (k) { clearTimeout(timers[k]); }); timers = {}; }
   function later(name, ms, fn) { clearTimeout(timers[name]); timers[name] = setTimeout(fn, ms); }
@@ -501,43 +531,48 @@
   }
 
   function setupVoice() {
-    if (!Recognition) { showFallback(); return; }
+    if (!Recognition) { log('no SpeechRecognition API'); showFallback(); return; }
     $('mic').addEventListener('click', function () {
+      log('tap (' + (listening ? 'stop' : 'start') + ')');
       if (listening) stopListening(); else startListening();
     });
   }
 
-  function detach(r) {
-    if (!r) return;
-    r.onstart = r.onaudiostart = r.onspeechstart = r.onspeechend = r.onresult = r.onerror = r.onend = r.onnomatch = null;
-    try { r.abort(); } catch (e) { /* already dead */ }
-  }
-
-  function startListening() {
-    // Always tear down any previous session first, even if it never ended.
-    var old = rec; rec = null; detach(old);
-    clearTimers();
-    finalText = ''; interimText = ''; lastError = '';
-
-    var r;
-    try { r = new Recognition(); }
-    catch (e) { voiceStatus('Voice isn’t available here. Use the box below.', 'error'); showFallback(); return; }
-    rec = r;
+  function makeRecognizer() {
+    var r = new Recognition();
     r.lang = 'en-AU';
     r.interimResults = true;
     r.continuous = false;
     r.maxAlternatives = 1;
-
-    var mine = function (fn) { return function (ev) { if (rec === r) fn(ev); }; };
-
-    r.onstart = mine(function () {
+    // Handlers check `r === recognizer` so a replaced instance can't touch the UI.
+    var mine = function (name, fn) {
+      return function (ev) {
+        if (r !== recognizer) { log('ignored ' + name + ' from old recognizer'); return; }
+        fn(ev || {});
+      };
+    };
+    r.onstart = mine('start', function () {
+      log('onstart');
       clearTimeout(timers.start);
-      voiceStatus('Listening… speak now', 'live');
-      later('max', MAX_SESSION, stopListening);
+      if (session) {
+        voiceStatus('Listening… speak now', 'live');
+        later('max', MAX_SESSION, function () { log('max session reached'); stopListening(); });
+        later('deaf', DEAF_HINT, function () {
+          if (session && !finalText && !interimText) {
+            log('nothing heard after ' + DEAF_HINT + 'ms, stopping');
+            lastError = 'no-speech';
+            stopListening();
+          }
+        });
+      }
     });
-    r.onaudiostart = mine(function () { voiceStatus('Listening… speak now', 'live'); });
-    r.onspeechstart = mine(function () { voiceStatus('Hearing you…', 'live'); });
-    r.onresult = mine(function (ev) {
+    r.onaudiostart = mine('audiostart', function () { heardAudio = true; log('onaudiostart'); });
+    r.onsoundstart = mine('soundstart', function () { log('onsoundstart'); });
+    r.onspeechstart = mine('speechstart', function () { log('onspeechstart'); if (session) voiceStatus('Hearing you…', 'live'); });
+    r.onspeechend = mine('speechend', function () { log('onspeechend'); });
+    r.onaudioend = mine('audioend', function () { log('onaudioend'); });
+    r.onnomatch = mine('nomatch', function () { log('onnomatch'); });
+    r.onresult = mine('result', function (ev) {
       // Rebuild from the full results list: iOS sometimes resends earlier results.
       var fin = '', inter = '';
       for (var i = 0; i < ev.results.length; i++) {
@@ -545,53 +580,110 @@
         if (res.isFinal) fin += res[0].transcript + ' ';
         else inter += res[0].transcript + ' ';
       }
+      log('onresult final="' + fin.trim() + '" interim="' + inter.trim() + '"');
+      if (!session) return; // late result after we finished
       finalText = fin; interimText = inter;
       var text = (fin + inter).trim();
       if (text) {
+        clearTimeout(timers.deaf);
         voiceStatus('Hearing you…', 'live');
         showWords(text, true);
         showPreview(text);
         // iOS often never marks a result final; commit after a short pause.
-        later('silence', SILENCE_COMMIT, stopListening);
+        later('silence', SILENCE_COMMIT, function () { log('silence commit'); stopListening(); });
       }
     });
-    r.onerror = mine(function (ev) {
+    r.onerror = mine('error', function (ev) {
+      log('onerror ' + ev.error + (ev.message ? ' (' + ev.message + ')' : ''));
       lastError = ev.error || 'unknown';
       if (lastError === 'not-allowed' || lastError === 'service-not-allowed') {
         showFallback('Microphone access is blocked. Allow it in Settings › Safari › Microphone, or use the box above.');
       } else if (lastError === 'network') {
         showFallback('Voice needs a connection. Use the keyboard mic in the box above.');
       }
+      if (lastError === 'audio-capture' || lastError === 'aborted') freshNext = true;
       // Some iOS versions fire `error` without `end`.
-      later('stop', STOP_GRACE, finish);
+      if (session) later('stop', STOP_GRACE, function () { log('no end after error'); finish('error-no-end'); });
     });
-    r.onend = mine(finish);
+    r.onend = mine('end', function () {
+      log('onend');
+      engineActive = false;
+      finish('end');
+    });
+    log('created recognizer');
+    return r;
+  }
+
+  function replaceRecognizer(reason) {
+    log('replacing recognizer: ' + reason);
+    var old = recognizer;
+    recognizer = null; // its handlers now ignore themselves
+    if (old && engineActive) { try { old.abort(); lastAbortAt = Date.now(); } catch (e) { /* ignore */ } }
+    engineActive = false;
+    recognizer = makeRecognizer();
+  }
+
+  function startListening() {
+    clearTimers();
+    finalText = ''; interimText = ''; lastError = ''; heardAudio = false;
+    session++;
+    try {
+      if (!recognizer) recognizer = makeRecognizer();
+      else if (freshNext || engineActive) replaceRecognizer(freshNext ? 'last session failed' : 'previous session never ended');
+    } catch (e) {
+      log('constructor threw ' + (e && e.name));
+      voiceStatus('Voice isn’t available here. Use the box below.', 'error'); showFallback(); session = 0; return;
+    }
+    freshNext = false;
 
     setListening(true);
     voiceStatus('Starting mic…', 'live');
     showWords('', true);
     showPreview('');
+    var mySession = session;
     later('start', START_TIMEOUT, function () {
-      if (rec !== r) return;
+      if (session !== mySession) return;
+      log('start timeout');
       lastError = 'start-timeout';
-      finish();
+      finish('start-timeout');
     });
 
-    try { r.start(); }
-    catch (e) {
-      lastError = (e && e.name) || 'start-failed';
-      finish();
+    var wait = MIC_RELEASE - (Date.now() - lastAbortAt);
+    if (wait > 0) {
+      // Just aborted a stuck session: give iOS a moment to release the mic.
+      log('waiting ' + wait + 'ms for mic release');
+      later('delayStart', wait, function () { if (session === mySession) beginRecognition(); });
+    } else {
+      beginRecognition();
+    }
+  }
+
+  function beginRecognition() {
+    try {
+      recognizer.start(); engineActive = true; log('start() ok');
+    } catch (e) {
+      log('start() threw ' + (e && e.name));
+      // Usually InvalidStateError: the old session is still alive. Retry once on a fresh one,
+      // still inside this tap so iOS allows it.
+      try {
+        replaceRecognizer('start threw');
+        recognizer.start(); engineActive = true; log('retry start() ok');
+      } catch (e2) {
+        log('retry start() threw ' + (e2 && e2.name));
+        lastError = (e2 && e2.name) || 'start-failed';
+        finish('start-failed');
+      }
     }
   }
 
   function stopListening() {
-    var r = rec;
-    if (!r) { setListening(false); return; }
+    if (!session) { setListening(false); return; }
     voiceStatus('Got it, working it out…', 'live');
     clearTimeout(timers.silence);
-    try { r.stop(); } catch (e) { /* ignore */ }
-    // If `end` never arrives (the iOS bug), finish anyway.
-    later('stop', STOP_GRACE, finish);
+    clearTimeout(timers.deaf);
+    if (recognizer && engineActive) { try { recognizer.stop(); log('stop()'); } catch (e) { log('stop() threw ' + (e && e.name)); } }
+    // If `end` never arrives (an iOS bug), finish anyway.
+    later('stop', STOP_GRACE, function () { log('no end after stop'); finish('stop-timeout'); });
   }
 
   var ERROR_TEXT = {
@@ -605,13 +697,18 @@
   };
 
   // Idempotent: ends the current session, resets the UI and processes the words.
-  function finish() {
-    var r = rec;
-    if (!r) return;
-    rec = null;
+  function finish(reason) {
+    if (!session) return;
+    log('finish: ' + reason);
+    session = 0;
     clearTimers();
-    detach(r);
     setListening(false);
+    if (engineActive) {
+      // Forced finish: the engine never reported `end`. Free it, and start clean next time.
+      try { recognizer && recognizer.abort(); lastAbortAt = Date.now(); } catch (e) { /* ignore */ }
+      engineActive = false;
+      freshNext = true;
+    }
 
     var text = (finalText + ' ' + interimText).replace(/\s+/g, ' ').trim();
     if (text) {
@@ -620,10 +717,42 @@
       showPreview('');
       handleCommand(text);
     } else {
+      freshNext = true; // heard nothing: try a brand-new recognizer next time
       voiceStatus(ERROR_TEXT[lastError] || (lastError ? 'Voice error (' + lastError + '). Tap to try again.' : 'Didn’t hear anything. Tap the mic and try again.'), 'error');
       showWords(IDLE_HINT);
       showPreview('');
     }
+  }
+
+  // Show the log in the bottom sheet, with a Copy button.
+  function openVoiceLog() {
+    sheetMode = 'voicelog';
+    clearTimeout(sheetCloseTimer);
+    var sheet = $('sheet');
+    sheet.classList.remove('closing', 'dragging');
+    $('sheet-panel').style.transform = '';
+    $('sheet-group').textContent = 'Diagnostics';
+    $('sheet-title').textContent = 'Voice log';
+    $('sheet-body').innerHTML = '<p class="note">If voice misbehaves, try it, then copy this and send it to whoever is fixing the app.</p><pre class="vlog">' + esc(voiceLogText()) + '</pre>';
+    $('sheet-log').textContent = 'Copy log';
+    sheet.hidden = false;
+    $('sheet-body').scrollTop = 0;
+    document.body.style.overflow = 'hidden';
+  }
+
+  function copyVoiceLog() {
+    var text = voiceLogText();
+    var done = function () { toast('Voice log copied'); };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+    try { document.execCommand('copy'); } catch (e) { /* ignore */ }
+    ta.remove();
   }
 
   // ---------------------------------------------------------------- render: Log
@@ -1001,6 +1130,7 @@
     $('tips-recall').addEventListener('click', function () { if (prefs.lastTips) openTips(prefs.lastTips); });
     setupSheetDrag();
     $('sheet-log').addEventListener('click', function () {
+      if (sheetMode === 'voicelog') { copyVoiceLog(); return; }
       var name = sheetExercise;
       closeTips(true);
       // Card already open for this exercise: keep what you'd entered.
@@ -1023,6 +1153,7 @@
       if (tip) openTips(tip.dataset.tips);
     });
 
+    $('voice-log-open').addEventListener('click', openVoiceLog);
     $('h-next-tips').addEventListener('click', function () { openTips(historyExercise); });
     $('h-next-log').addEventListener('click', function () {
       var s = historySuggestion;
