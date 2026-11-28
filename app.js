@@ -1236,10 +1236,9 @@
         '<div class="set-main">' +
         '<span class="set-ex">' + esc(s.exercise) + '</span>' +
         '<span class="set-meta"><b>' + esc(setText(s)) + '</b> · ' + esc(time) + '</span></div>' +
-        '<button type="button" class="del" data-ask="' + esc(s.id) + '" aria-expanded="' + asking + '" aria-label="Delete ' + esc(s.exercise) + ' ' + esc(setText(s)) + '">' + XICON + '</button>' +
-        (asking ? '<div class="set-confirm"><span>Delete this set?</span>' +
-          '<button type="button" class="btn btn-ghost" data-keep="1">Keep</button>' +
-          '<button type="button" class="btn btn-danger" data-del="' + esc(s.id) + '">Delete</button></div>' : '') +
+        (asking
+          ? '<button type="button" class="del-confirm" data-del="' + esc(s.id) + '">Delete</button>'
+          : '<button type="button" class="del" data-ask="' + esc(s.id) + '" aria-label="Delete ' + esc(s.exercise) + ' ' + esc(setText(s)) + '">' + XICON + '</button>') +
         '</li>';
     }).join('');
     $('today-empty').hidden = sets.length > 0;
@@ -1622,8 +1621,15 @@
       var del = e.target.closest('[data-del]');
       if (del) { confirmingDelete = null; deleteSet(del.dataset.del); return; }
       var ask = e.target.closest('[data-ask]');
-      if (ask) { confirmingDelete = confirmingDelete === ask.dataset.ask ? null : ask.dataset.ask; renderToday(); return; }
-      if (e.target.closest('[data-keep]')) { confirmingDelete = null; renderToday(); return; }
+      if (ask) {
+        confirmingDelete = ask.dataset.ask; renderToday();
+        // Change back to ✕ if not confirmed within a few seconds.
+        clearTimeout(window.__delTimer);
+        window.__delTimer = setTimeout(function () { if (confirmingDelete) { confirmingDelete = null; renderToday(); } }, 4000);
+        return;
+      }
+      // Any other tap cancels a pending delete.
+      if (confirmingDelete) { confirmingDelete = null; renderToday(); }
       var tip = e.target.closest('[data-tips]');
       if (tip) openTips(tip.dataset.tips);
     });
